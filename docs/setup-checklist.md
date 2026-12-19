@@ -23,7 +23,11 @@ through them once per repository (and the first section once per machine).
 
 ## Repository, labels and board
 
-- [ ] Run `scripts/setup-github.sh all`. It sets squash-merge only, creates the
+- [ ] Run `scripts/setup-github.sh all`. It sets squash-merge only, lets
+  GitHub Actions create and approve pull requests (release-please needs to
+  open its release PR; GitHub has no create-only option, and approval is
+  harmless while `main` requires 0 approvals; the default workflow token
+  stays read-only), creates the
   labels, finds or creates the "Aria Relay" board (Project #2, recorded in
   `.github/project.env`) and links it to the repository. Safe to re-run.
 
@@ -37,10 +41,13 @@ through them once per repository (and the first section once per machine).
   gh secret set RELEASE_PLEASE_TOKEN --repo gsdevme/fitbit-wifi-aria-relay
   ```
 
-  Without it, release-please opens its release PR with `GITHUB_TOKEN`,
-  which does not trigger other workflows, so the release PR's required
-  checks must be re-triggered by hand (for example by closing and
-  reopening it).
+  Without it, release-please still opens its release PR, using
+  `GITHUB_TOKEN` (allowed by `setup-github.sh settings`). Events from
+  `GITHUB_TOKEN` do not trigger other workflows, so the release PR's
+  required checks do not start by themselves. Re-trigger them by closing
+  and reopening the PR as yourself
+  (`gh pr close <PR> && gh pr reopen <PR>`); the checks run only on
+  `pull_request` events, so `gh workflow run` cannot start them.
 
 ## Project built-in workflows
 
