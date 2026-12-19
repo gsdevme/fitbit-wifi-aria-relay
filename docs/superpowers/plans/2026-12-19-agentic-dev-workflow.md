@@ -108,16 +108,16 @@
 
 **Interfaces:**
 - Consumes: `issue_from_branch`, `issue_refs_in`, `active_issues` (Task 2).
-- Produces: `commit-msg.sh <msg-file>` — exit 1 with an explanation on a bad subject; otherwise may append `\n\nRefs #N` to the file; prints warning to stderr when no issue found. Branch is read from `git rev-parse --abbrev-ref HEAD`, overridable with `BRANCH` env for tests. `pre-push.sh` reads git's pre-push stdin and exits 1 if any remote ref is `refs/heads/main`.
+- Produces: `commit-msg.sh <msg-file>` — exit 1 with an explanation on a bad subject; otherwise may append `\n\nRefs #N` to the file; prints warning to stderr when no issue found. Branch is read from `git rev-parse --abbrev-ref HEAD`, overridable with `HOOK_BRANCH` env for tests. `pre-push.sh` reads git's pre-push stdin and exits 1 if any remote ref is `refs/heads/main`.
 
 - [ ] **Step 1: Write failing tests** in `tests/commit-msg.bats` (each writes a temp msg file):
   - accepts `feat(auth): add refresh-token rotation`; accepts `fix: handle empty response`.
   - rejects `chore: bump deps` (stderr mentions `chore`); rejects `feat!: drop api`; rejects `Added stuff`; rejects a 73-char subject; rejects subject ending in `.`.
   - `commit-msg allows git-generated messages`: `Merge branch 'x'`, `Revert "feat: x"`, `fixup! feat: x`, `squash! feat: x` all exit 0 unchanged.
-  - `BRANCH=feat/12-x` + no ref → file ends with `Refs #12`.
-  - `commit-msg does not append when reference exists`: `BRANCH=feat/12-x` + body `Closes #12` → file unchanged; body `Refs #9` → unchanged.
-  - `BRANCH=main` + no ref + stub `active_issues` output → exit 0, stderr contains `no linked issue` and the stub issue line.
-  - `commit-msg passes valid message when gh is absent`: `remove_gh`, `BRANCH=main` → exit 0.
+  - `HOOK_BRANCH=feat/12-x` + no ref → file ends with `Refs #12`.
+  - `commit-msg does not append when reference exists`: `HOOK_BRANCH=feat/12-x` + body `Closes #12` → file unchanged; body `Refs #9` → unchanged.
+  - `HOOK_BRANCH=main` + no ref + stub `active_issues` output → exit 0, stderr contains `no linked issue` and the stub issue line.
+  - `commit-msg passes valid message when gh is absent`: `remove_gh`, `HOOK_BRANCH=main` → exit 0.
   - message lines starting with `#` (git comments) are ignored when finding the subject.
 - [ ] **Step 2:** `tests/pre-push.bats`: stdin `refs/heads/x <sha> refs/heads/main <sha>` → exit 1; `... refs/heads/feat/1-x ...` → exit 0.
 - [ ] **Step 3:** Run both → FAIL.
@@ -136,7 +136,7 @@
 - Produces: each script reads hook JSON on stdin and writes hook JSON on stdout. Before implementing, confirm the current hook input/output schema for `SessionStart`, `PreToolUse` (`hookSpecificOutput.additionalContext`) and `Stop` (`decision: "block"`, `reason`, `stop_hook_active`) against the Claude Code hooks docs (ask a `claude-code-guide` agent).
 
 - [ ] **Step 1: Write failing tests** in `tests/claude-hooks.bats`:
-  - `session-start` with stub board output and `BRANCH=feat/12-x` → stdout JSON whose `hookSpecificOutput.additionalContext` contains `#12`, the stub item line and `In Progress`; with `remove_gh` → valid JSON, context still contains the branch, no error.
+  - `session-start` with stub board output and `HOOK_BRANCH=feat/12-x` → stdout JSON whose `hookSpecificOutput.additionalContext` contains `#12`, the stub item line and `In Progress`; with `remove_gh` → valid JSON, context still contains the branch, no error.
   - `pre-commit-reconcile` with `{"tool_input":{"command":"git commit -m \"feat: x\""}}` → `additionalContext` contains `Refs #`, an instruction to comment on / tick the issue checklist when the work completes, partially completes or diverges from it, the active issue lines and the output of `git diff --cached --name-only` (temp repo fixture).
   - `pre-commit hook ignores non-commit commands`: `git log --grep commit`, `echo "git commit"`, `git commit-tree` → empty stdout, exit 0. `git -C x commit -m y` and `cd a && git commit` → triggers.
   - `stop hook fires once per HEAD`: temp repo with a commit made after a recorded session-start HEAD → first call outputs `{"decision":"block",...}` with reason mentioning reconciling the board and entering plan mode; second call with same HEAD → empty; input with `"stop_hook_active":true` → empty. State file: `$(git rev-parse --git-dir)/claude-reconcile-<session_id>` (session-start writes the starting HEAD there).
