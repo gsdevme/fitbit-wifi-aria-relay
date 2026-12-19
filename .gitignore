@@ -1,0 +1,15 @@
+# ESP-IDF build output and local configuration
+sdkconfig
+sdkconfig.old
+sdkconfig.local
+**/site_config.h
+build/
+managed_components/
+
+# Secrets
+.env*
+
+# Local tooling state
+.claude/settings.local.json
+.superpowers/
+.DS_Store
