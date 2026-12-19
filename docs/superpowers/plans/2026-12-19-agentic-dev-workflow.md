@@ -6,7 +6,7 @@
 
 **Architecture:** Shell scripts do all logic and are unit-tested with bats. A shared library (`scripts/lib/board.sh`) answers "which issue is this?" and "what is active on the board?" for git hooks, Claude Code hooks and CI alike. GitHub setup is an idempotent `gh` script. This work is itself tracked as issue #1 and lands via PR, dogfooding the workflow.
 
-**Tech Stack:** bash, jq, `gh` CLI, bats, shellcheck, actionlint, Lefthook, gitleaks, GitHub Actions (`amannn/action-semantic-pull-request`, `gitleaks/gitleaks-action`, `anthropics/claude-code-action`, `googleapis/release-please-action`), Projects v2.
+**Tech Stack:** bash, jq, `gh` CLI, bats, shellcheck, actionlint, Lefthook, gitleaks, GitHub Actions (`amannn/action-semantic-pull-request`, `gitleaks/gitleaks-action`, `googleapis/release-please-action`), Projects v2.
 
 **Spec:** `docs/superpowers/specs/2026-12-19-agentic-dev-workflow-design.md`
 
@@ -20,8 +20,8 @@
 - Board Status options, in order: `Backlog`, `Ready`, `In Progress`, `In Review`, `Done`. Project title: `Aria Relay`, owner `gsdevme`.
 - Labels: `type:feat`, `type:fix`, `type:docs`, `type:ci`, `epic`, `no-linked-issue`, `dependencies`.
 - Repo: squash-merge only; squash title = PR title, squash message = PR body; delete branch on merge.
-- Branch protection on `main`: PR required, 0 approvals, required checks `pr-lint`, `gitleaks`, `ci`. Agents never merge.
-- Secrets: `PROJECT_TOKEN` (PAT, `project` scope), `CLAUDE_CODE_OAUTH_TOKEN`. Neither is ever committed.
+- Branch protection on `main`: PR required, 0 approvals, required checks `pr-lint`, `gitleaks`, `ci`. Agents merge only after the issue's criteria are confirmed and a `/code-review medium --include-nits` round (at most 3) has no important findings with those checks green, and never when hardware acceptance checks are unticked.
+- Secrets: only the optional `RELEASE_PLEASE_TOKEN`, never committed. Board moves and review run locally via `gh` and Claude Code.
 - release-please: `release-type: simple`, version file `version.txt`, starting `0.0.0`.
 - Dependabot: `github-actions`, weekly, commit prefix `ci(deps)`, label `dependencies`.
 - Pin every third-party Action to a full commit SHA with the version in a trailing comment.
@@ -49,11 +49,11 @@
 | `.claude/settings.json` | registers Claude Code hooks |
 | `.claude/hooks/session-start.sh` | board summary into context |
 | `.claude/hooks/pre-commit-reconcile.sh` | reconcile prompt before `git commit` |
-| `.claude/hooks/stop-reconcile.sh` | end-of-task reconcile + plan-mode reminder |
-| `scripts/ci/reconcile.sh` | PR open/merge board moves + reconciliation comment |
+| `.claude/hooks/stop-reconcile.sh` | merge-gate reminder after a commit or PR; plan-mode reminder once `gh` confirms the merge |
+| `scripts/board-status.sh` | agent-run board Status moves via `gh project item-edit` |
 | `scripts/setup-github.sh` | idempotent repo/labels/project/protection setup |
 | `.github/project.env` | `PROJECT_OWNER`, `PROJECT_NUMBER` (non-secret, committed) |
-| `.github/workflows/{pr-lint,gitleaks,ci,claude-review,reconcile,release-please}.yml` | Actions |
+| `.github/workflows/{pr-lint,gitleaks,ci,release-please}.yml` | Actions |
 | `.github/dependabot.yml`, `.github/ISSUE_TEMPLATE/*.yml`, `.github/pull_request_template.md` | GitHub config |
 | `release-please-config.json`, `.release-please-manifest.json`, `version.txt` | releases |
 | `tests/*.bats`, `tests/helpers.bash` | bats tests; `helpers.bash` puts a stub `gh` on `PATH` driven by `GH_STUB_*` env vars |
@@ -139,16 +139,16 @@
   - `session-start` with stub board output and `HOOK_BRANCH=feat/12-x` → stdout JSON whose `hookSpecificOutput.additionalContext` contains `#12`, the stub item line and `In Progress`; with `remove_gh` → valid JSON, context still contains the branch, no error.
   - `pre-commit-reconcile` with `{"tool_input":{"command":"git commit -m \"feat: x\""}}` → `additionalContext` contains `Refs #`, an instruction to comment on / tick the issue checklist when the work completes, partially completes or diverges from it, the active issue lines and the output of `git diff --cached --name-only` (temp repo fixture).
   - `pre-commit hook ignores non-commit commands`: `git log --grep commit`, `echo "git commit"`, `git commit-tree` → empty stdout, exit 0. `git -C x commit -m y` and `cd a && git commit` → triggers.
-  - `stop hook fires once per HEAD`: temp repo with a commit made after a recorded session-start HEAD → first call outputs `{"decision":"block",...}` with reason mentioning reconciling the board and entering plan mode; second call with same HEAD → empty; input with `"stop_hook_active":true` → empty. State file: `$(git rev-parse --git-dir)/claude-reconcile-<session_id>` (session-start writes the starting HEAD there).
+  - `stop hook fires once per HEAD`: temp repo with a commit made after a recorded session-start HEAD → first call outputs `{"decision":"block",...}` with the merge-gate reason (reconcile the issue, checks, `/code-review`, `gh pr merge`); second call with same HEAD → empty; input with `"stop_hook_active":true` → empty. After `gh pr merge`, the reason says to move the issue to Done and enter plan mode only when `gh pr view` reports the PR MERGED (also when `stop_hook_active` is true, once per merge); an unconfirmed merge gets the gate reason. State file: `$(git rev-parse --git-dir)/claude-reconcile-<session_id>` (session-start writes the starting HEAD there).
 - [ ] **Step 2:** `bats tests/claude-hooks.bats` → FAIL.
 - [ ] **Step 3:** Implement scripts; `.claude/settings.json` registers `SessionStart` → `session-start.sh`, `PreToolUse` matcher `Bash` → `pre-commit-reconcile.sh`, `Stop` → `stop-reconcile.sh`, all via `"$CLAUDE_PROJECT_DIR"/.claude/hooks/...`. All hooks non-blocking except the one-shot Stop reminder.
 - [ ] **Step 4:** `bats tests/claude-hooks.bats` → PASS; shellcheck clean; `jq . .claude/settings.json` valid.
 - [ ] **Step 5:** Commit `feat(claude): add board-aware session, commit and stop hooks` (`Refs #1`).
 
-### Task 5: PR checks, templates and Claude review
+### Task 5: PR checks and templates
 
 **Files:**
-- Create: `.github/workflows/pr-lint.yml`, `.github/workflows/gitleaks.yml`, `.github/workflows/ci.yml`, `.github/workflows/claude-review.yml`, `.github/ISSUE_TEMPLATE/{feature,bug,task}.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/pull_request_template.md`
+- Create: `.github/workflows/pr-lint.yml`, `.github/workflows/gitleaks.yml`, `.github/workflows/ci.yml`, `.github/ISSUE_TEMPLATE/{feature,bug,task}.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/pull_request_template.md`
 
 **Interfaces:**
 - Consumes: `issue_from_branch`, `issue_refs_in` (Task 2) in pr-lint's linked-issue step.
@@ -157,26 +157,24 @@
 - [ ] **Step 1:** `pr-lint.yml` (`pull_request: opened, edited, synchronize, reopened`), job `pr-lint`: semantic title via `amannn/action-semantic-pull-request` with `types` = the ten allowed, `subjectPattern` rejecting trailing `.`; a step that rejects `!` in the title; a step using `scripts/lib/board.sh` on PR body + head branch — if no issue, add label `no-linked-issue` and post one comment (update, not duplicate); if an issue is found, remove the label. Warning only.
 - [ ] **Step 2:** `gitleaks.yml`, job `gitleaks`: `gitleaks/gitleaks-action` on `pull_request` and `push` to `main`, `fetch-depth: 0`.
 - [ ] **Step 3:** `ci.yml`, job `ci`: install bats, run `shellcheck scripts/**/*.sh .claude/hooks/*.sh`, `bats tests/`, `actionlint`.
-- [ ] **Step 4:** `claude-review.yml`: `anthropics/claude-code-action` on `pull_request` (opened, synchronize, ready_for_review) with a review prompt pointing at `CLAUDE.md` conventions, and on `issue_comment`/`pull_request_review_comment` containing `@claude`. Secret `CLAUDE_CODE_OAUTH_TOKEN`. Skip when the PR comes from a fork. Not a required check.
-- [ ] **Step 5:** Issue forms each have: summary, acceptance criteria, exit-criteria checklist; feature adds label `type:feat`, bug `type:fix`, task no type label. `config.yml`: `blank_issues_enabled: false`. PR template: `Closes #`, Summary, Test plan, a commented hint that breaking changes go as a `BREAKING CHANGE:` footer in the body.
-- [ ] **Step 6:** `actionlint` → clean.
-- [ ] **Step 7:** Commit `ci: add PR lint, gitleaks, ci and Claude review workflows` (`Refs #1`).
+- [ ] **Step 4:** Issue forms each have: summary, acceptance criteria, exit-criteria checklist; feature adds label `type:feat`, bug `type:fix`, task no type label. `config.yml`: `blank_issues_enabled: false`. PR template: `Closes #`, Summary, Test plan, and no HTML comments (the body becomes the squash commit body; title and breaking-change guidance lives in `CLAUDE.md`).
+- [ ] **Step 5:** `actionlint` → clean.
+- [ ] **Step 6:** Commit `ci: add PR lint, gitleaks and ci workflows` (`Refs #1`).
 
-### Task 6: Board reconciliation on PR open/merge
+### Task 6: Board status helper
 
 **Files:**
-- Create: `scripts/ci/reconcile.sh`, `.github/workflows/reconcile.yml`, `tests/reconcile.bats`
+- Create: `scripts/board-status.sh`, `tests/board-status.bats`
 
 **Interfaces:**
-- Consumes: `issue_refs_in` (Task 2), `.github/project.env` (Task 1).
-- Produces: `reconcile.sh opened <pr>` → linked issues' Status = `In Review`. `reconcile.sh merged <pr>` → linked issues Status = `Done` (closing is native via `Closes #N`), then posts/updates one PR comment. Linked issues = GraphQL `closingIssuesReferences` ∪ `issue_refs_in` of PR body. Pure function `unlinked_commits` reads `sha<TAB>message` records (NUL-separated) on stdin and prints short SHAs + subjects of commits with no issue reference.
+- Consumes: `board_current_repo` (Task 2), `.github/project.env` (Task 1).
+- Produces: `scripts/board-status.sh <issue> <Status>` → the issue's card on the board moves to that Status. Field, option and item ids are looked up by name with `gh project field-list` / `gh project item-list`; the move is `gh project item-edit`. Exits 2 on bad usage, 1 with a message on an unknown Status, an issue not on the board, or a `gh` failure.
 
-- [ ] **Step 1: Failing tests** in `tests/reconcile.bats`: `unlinked_commits` on fixture of three commits (one `Refs #1`, one `Closes #2`, one bare) → prints only the bare one. `render_comment` given closed `1 2`, referenced-open `3`, unlinked `abc1234 feat: x` → output contains headings `Closed`, `Referenced, still open`, `Commits with no issue` and each item; given all empty → contains `Fully reconciled`.
-- [ ] **Step 2:** `bats tests/reconcile.bats` → FAIL.
-- [ ] **Step 3:** Implement `reconcile.sh` (status moves via `gh project item-edit` with field/option ids looked up by name).
-- [ ] **Step 4:** `reconcile.yml`: `pull_request` types `opened, reopened, ready_for_review, closed`; `closed` runs only if `merged == true`; `GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}`; skip with a notice when the secret is empty (forks).
-- [ ] **Step 5:** `bats tests/` → PASS; shellcheck + actionlint clean.
-- [ ] **Step 6:** Commit `ci: reconcile board and issues on PR open and merge` (`Refs #1`).
+- [ ] **Step 1: Failing tests** in `tests/board-status.bats` with a `gh` stub that answers per subcommand: correct `item-edit` ids; unknown Status rejected with the valid names; missing issue rejected; same number in another repository ignored; `gh` missing; bad usage.
+- [ ] **Step 2:** `bats tests/board-status.bats` → FAIL.
+- [ ] **Step 3:** Implement `scripts/board-status.sh`.
+- [ ] **Step 4:** `bats tests/` → PASS; shellcheck clean.
+- [ ] **Step 5:** Commit `feat(scripts): add board status helper` (`Refs #1`).
 
 ### Task 7: release-please and Dependabot
 
@@ -195,8 +193,8 @@
 - Create: `CLAUDE.md`, `docs/setup-checklist.md`
 - Modify: `README.md`
 
-- [ ] **Step 1:** `CLAUDE.md`: project purpose (ESP32-C3 Wi-Fi relay for Fitbit Aria; firmware epic pending); commit/branch/PR conventions from Global Constraints; the agent loop from the spec (pick Ready issue → In Progress → branch → superpowers brainstorming/plan/execute/review/finish → commit with reconciliation → PR `Closes #N` → human merges); **"Agents never merge"**; **"At each break between tasks, enter plan mode so the human can clear context and approve the next plan"**; epic + phase issues for multi-phase work; secrets never committed; hardware acceptance tests are human-run checklists; `bats tests/` + `shellcheck` + `actionlint` before PR; run `lefthook install` after clone.
-- [ ] **Step 2:** `docs/setup-checklist.md`: manual steps — create PAT (`project` scope) → `gh secret set PROJECT_TOKEN`; `claude setup-token` → `gh secret set CLAUDE_CODE_OAUTH_TOKEN`; enable Project built-in workflows (Item added → Backlog, Item closed → Done, PR merged → Done); `brew install lefthook gitleaks && lefthook install`. README links it.
+- [ ] **Step 1:** `CLAUDE.md`: project purpose (ESP32-C3 Wi-Fi relay for Fitbit Aria; firmware epic pending); commit/branch/PR conventions from Global Constraints; the agent loop from the spec (pick Ready issue → In Progress → branch → superpowers brainstorming/plan/execute/review/finish → commit with reconciliation → PR `Closes #N` → `/code-review` merge gate → agent squash-merges); board moves via `scripts/board-status.sh`; **"At each break between tasks, enter plan mode so the human can clear context and approve the next plan"**; epic + phase issues for multi-phase work; secrets never committed; hardware acceptance tests are human-run checklists; `bats tests/` + `shellcheck` + `actionlint` before PR; run `lefthook install` after clone.
+- [ ] **Step 2:** `docs/setup-checklist.md`: manual steps — `gh auth refresh -s project`; optional `RELEASE_PLEASE_TOKEN`; enable Project built-in workflows (Item added → Backlog, Item closed → Done, PR merged → Done); `brew install lefthook gitleaks && lefthook install`. README links it.
 - [ ] **Step 3:** Commit `docs: add agent workflow guide and setup checklist` (`Refs #1`). Push branch, open PR titled `ci: set up agentic development workflow` with body `Closes #1`, summary and test plan.
-- [ ] **Step 4:** Verify on the PR: `pr-lint`, `gitleaks`, `ci` green; `no-linked-issue` label absent; issue #1 moved to `In Review` (only if `PROJECT_TOKEN` is set — otherwise record as pending the checklist). Then run `scripts/setup-github.sh protect` and confirm `gh api repos/gsdevme/fitbit-wifi-aria-relay/rulesets` lists `main-protection`.
-- [ ] **Step 5:** Hand the PR to the human to merge. After merge, verify: issue #1 closed and `Done` on the board, reconciliation comment posted, release-please opened its release PR.
+- [ ] **Step 4:** Verify on the PR: `pr-lint`, `gitleaks`, `ci` green; `no-linked-issue` label absent; issue #1 moved to `In Review` with `scripts/board-status.sh 1 "In Review"`. Then run `scripts/setup-github.sh protect` and confirm `gh api repos/gsdevme/fitbit-wifi-aria-relay/rulesets` lists `main-protection`.
+- [ ] **Step 5:** Run the merge gate from `CLAUDE.md` (issue criteria confirmed, no important `/code-review medium --include-nits` findings within 3 rounds, checks green), then `gh pr merge --squash --match-head-commit <sha>`. After merge, verify: issue #1 closed and `Done` on the board (`scripts/board-status.sh 1 Done`), release-please opened its release PR.
