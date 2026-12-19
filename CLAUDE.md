@@ -1,18 +1,20 @@
 # fitbit-wifi-aria-relay
 
 ESP-IDF firmware (C) for an ESP32-C3 Super Mini that acts as a Wi-Fi relay for
-Fitbit Aria scales. The firmware is pending its own epic; today the repository
-holds the development workflow it will be built with. GitHub Issues and the
-"Aria Relay" Project board are the source of truth for work. Design:
-`docs/superpowers/specs/2026-12-19-agentic-dev-workflow-design.md`.
+Fitbit Aria scales. The firmware is being built under epic #6. GitHub Issues
+and the "Aria Relay" Project board are the source of truth for work. Design:
+`docs/superpowers/specs/2026-12-19-agentic-dev-workflow-design.md` (workflow),
+`docs/superpowers/specs/2026-12-19-aria-relay-firmware-design.md` (firmware).
 
 ## Target hardware
 
 - Target `esp32c3`: single-core RISC-V, 400 KB SRAM, 4 MB flash.
-- Firmware build, CI build and release wiring arrive in firmware epic phase 1.
-- Site config (Wi-Fi passphrase, MQTT credentials, BSSID, MAC allowlist) lives
-  in an untracked file (`sdkconfig.local` / `site_config.h`, both gitignored)
-  with a committed `.example`.
+- ESP-IDF v5.5.7. App in `main/`, site-config parser in
+  `components/site_config/`, host unit tests in `tests/host/`.
+- Site config (Wi-Fi SSID/passphrase, BSSID, MAC allowlist, transmit power)
+  lives in the gitignored `site-config.conf` (committed
+  `site-config.conf.example`). `scripts/gen-site-nvs.sh` turns it into an NVS
+  image for the `site` partition. No MQTT.
 - Hardware acceptance tests (bench and install) cannot be run by agents. They
   stay human-run checklists on the issue; never tick them yourself.
 
@@ -119,11 +121,15 @@ so they need no CI secret.
 bats tests/
 git ls-files -z '*.sh' | xargs -0 shellcheck
 actionlint
+cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host --output-on-failure
 ```
+
+The firmware build runs in the `ci` job; locally:
+`docker run --rm -v "$PWD:/project" -w /project -e IDF_TARGET=esp32c3 espressif/idf:v5.5.7 idf.py build`.
 
 ## Setup
 
-After cloning: `brew install lefthook gitleaks bats shellcheck actionlint jq gh`
+After cloning: `brew install lefthook gitleaks bats shellcheck actionlint jq gh cmake`
 then `lefthook install` (without `gitleaks` on PATH the local secret scan is
 skipped with a warning; the CI `gitleaks` check still runs). One-off
 repository setup: `docs/setup-checklist.md` and `scripts/setup-github.sh`.
