@@ -9,7 +9,10 @@
 # Usage: scripts/setup-github.sh <settings|labels|project|protect|all>
 #
 #   settings  squash-merge only, PR title/body as squash message, delete
-#             branch on merge
+#             branch on merge; let Actions create and approve PRs
+#             (release-please needs to create them) while the default
+#             token stays read-only, as each workflow declares its own
+#             permissions
 #   labels    create or update the workflow labels
 #   project   find or create the board, set its Status options, link it to
 #             the repository and write .github/project.env
@@ -43,7 +46,12 @@ log() {
 
 #
 # Restrict merges to squash, use the PR title and body as the squash commit
-# message, and delete head branches after merge.
+# message, and delete head branches after merge. Allow GITHUB_TOKEN to
+# create and approve pull requests so release-please can open its release
+# PR, keeping the token's default permissions read-only. GitHub has no
+# create-only option. Approval by Actions is harmless while main-protection
+# requires 0 approvals; raising that count would let any workflow with
+# pull-requests: write satisfy it.
 #
 cmd_settings() {
   log "settings: configuring merge options on ${REPO}"
@@ -55,6 +63,9 @@ cmd_settings() {
   gh api -X PATCH "repos/${REPO}" \
     -f squash_merge_commit_title=PR_TITLE \
     -f squash_merge_commit_message=PR_BODY >/dev/null
+  gh api -X PUT "repos/${REPO}/actions/permissions/workflow" \
+    -f default_workflow_permissions=read \
+    -F can_approve_pull_request_reviews=true >/dev/null
 }
 
 #
@@ -228,7 +239,7 @@ cmd_protect() {
 # Print usage and exit non-zero.
 #
 usage() {
-  sed -n '9,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  sed -n '9,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 64
 }
 
