@@ -1,9 +1,11 @@
 # ESP-IDF build output and local configuration
 sdkconfig
 sdkconfig.old
+site-config.conf*
+!site-config.conf.example
+site-nvs.bin
+# Legacy name for the site config, from before site-config.conf
 sdkconfig.local
-**/site_config.h
-!components/site_config/include/site_config.h
 build/
 managed_components/
 

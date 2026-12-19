@@ -1,0 +1,37 @@
+# Site configuration for the Aria relay.
+#
+# Copy to site-config.conf (gitignored), fill in real values, then build the
+# NVS image with scripts/gen-site-nvs.sh. The generator refuses any value that
+# still contains CHANGE_ME. One key=value per line; blank lines
+# and lines starting with # are ignored. Keys are trimmed; values are used
+# exactly as written, including spaces. An empty value means "not set".
+#
+# MAC syntax: six two-digit hex octets separated by ':' or '-' (one separator
+# style per MAC), case-insensitive.
+
+# Required. SSID of the upstream Wi-Fi network, 1-32 bytes.
+wifi_ssid=CHANGE_ME
+
+# Required. Upstream Wi-Fi passphrase: 8-63 printable ASCII characters
+# (0x20-0x7E), or exactly 64 hex digits.
+wifi_pass=CHANGE_ME_8_TO_63_CHARS
+
+# Optional. Pin the upstream access point by its MAC (BSSID). Absent or empty
+# means not pinned; pinning is recommended so the relay cannot join a rogue AP
+# broadcasting the same SSID.
+bssid=
+
+# Required. MACs of the scales allowed to use the relay: 1-4 MACs,
+# comma-separated, spaces around entries allowed, no empty entries. The whole
+# value is at most 127 bytes. Each must be a unicast address: not all zeros
+# and no multicast bit in the first octet. The all-zero placeholder below
+# must be replaced; the firmware rejects it.
+allow_macs=00:00:00:00:00:00
+
+# Required. Maximum transmit power, integer 8-84 in quarter-dBm
+# (esp_wifi_set_max_tx_power units; 34 = 8.5 dBm).
+tx_power=34
+
+# Optional. 1 hides the relay's access point SSID, 0 broadcasts it. Absent
+# means 0.
+ap_hidden=0
