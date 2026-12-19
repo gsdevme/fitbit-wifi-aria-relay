@@ -1,0 +1,34 @@
+# Issue form: Task.
+# Every form shares the same three required sections so issues are uniformly
+# actionable: a summary, acceptance criteria and an exit-criteria checklist.
+name: Task
+description: Any other piece of work (docs, CI, refactoring, maintenance).
+# No type label: the right one (type:docs, type:ci, ...) depends on the work.
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What needs doing, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: Observable behaviour that must be true when this is done. Before merging, the agent reads the issue and confirms each of these is met and ticked.
+      placeholder: |
+        - Given ..., when ..., then ...
+    validations:
+      required: true
+  - type: textarea
+    id: exit-criteria
+    attributes:
+      label: Exit criteria
+      description: The checklist that must be ticked before the issue is closed.
+      value: |
+        - [ ] Acceptance criteria met
+        - [ ] Tests added or updated
+        - [ ] Docs updated where behaviour changed
+    validations:
+      required: true

@@ -1,0 +1,178 @@
+# PR lint: enforces the Conventional Commit format on pull request titles and
+# warns (never blocks) when a PR is not linked to an issue.
+#
+# The PR title matters because the repository squash-merges with
+# "squash title = PR title", so the title becomes the commit subject on main
+# that release-please reads. The rules mirror scripts/git-hooks/commit-msg.sh.
+#
+# The job id `pr-lint` is the required status check name configured by
+# `scripts/setup-github.sh protect`. Do not add a `name:` to the job or rename
+# it, or branch protection will wait forever for a check that never reports.
+name: PR lint
+
+on:
+  pull_request:
+    # `edited` re-runs the lint when the title or body changes, so fixing a
+    # title or adding `Closes #N` clears the failure without a new push.
+    types: [opened, edited, synchronize, reopened]
+
+# Least privilege: nothing at workflow level; the job asks for what it needs.
+permissions: {}
+
+# One run per PR at a time; a newer event (e.g. another title edit) supersedes
+# an in-flight run.
+concurrency:
+  group: pr-lint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-lint:
+    runs-on: ubuntu-latest
+    permissions:
+      # Read scripts/lib/board.sh from the checkout.
+      contents: read
+      # Read the PR (semantic title action) and add/remove its label.
+      pull-requests: write
+      # PR labels and comments are issue resources in the REST API.
+      issues: write
+    steps:
+      # Semantic title check: `type(scope): subject` with an allowed type.
+      - name: Check PR title is a Conventional Commit
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # The ten allowed types from the Global Constraints. `chore` is
+          # deliberately absent so it is rejected.
+          types: |
+            feat
+            fix
+            docs
+            style
+            refactor
+            perf
+            test
+            build
+            ci
+            revert
+          # The subject must not end in a period. At least one character
+          # followed by a final character that is not `.`.
+          subjectPattern: ^.*[^.]$
+          subjectPatternError: |
+            The subject "{subject}" in PR title "{title}" must not end with a period.
+
+      # The semantic action's parser accepts `type!: subject`. Breaking
+      # changes here go only in a `BREAKING CHANGE:` footer, so reject `!`
+      # explicitly. Also enforce the 72-character subject limit, since the
+      # title becomes the squash commit subject.
+      # `!cancelled()` runs this even when the semantic check failed, so every
+      # title problem is reported in one run.
+      - name: Reject breaking-change marker and over-long titles
+        if: ${{ !cancelled() }}
+        env:
+          # Passed through env, never interpolated into the script, so a
+          # crafted title cannot inject shell (script-injection safety).
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          status=0
+          if [[ "$PR_TITLE" =~ ^[A-Za-z]+(\([^()]*\))?!: ]]; then
+            echo "::error title=PR title::'!' breaking marker is not allowed; use a 'BREAKING CHANGE:' footer in the PR body instead."
+            status=1
+          fi
+          if (( ${#PR_TITLE} > 72 )); then
+            echo "::error title=PR title::Title is ${#PR_TITLE} characters; the limit is 72."
+            status=1
+          fi
+          exit "$status"
+
+      # Checkout is only needed for scripts/lib/board.sh. On `pull_request`
+      # this is the PR merge ref; credentials are not persisted to disk.
+      - name: Checkout
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Linked-issue check. Warning only: this step never fails the job.
+      # "Linked" means the head branch encodes an issue (`<type>/<N>-<slug>`)
+      # or the PR body references one (`Closes #N`, `#N`, `owner/repo#N`).
+      # Unlinked: add the `no-linked-issue` label and post one explanatory
+      # comment, updated in place on later runs (found by a hidden marker).
+      # Linked: remove the label and delete that comment.
+      # Release PRs (release-please--* branches) and bot-authored PRs
+      # (Dependabot) never carry issue references, so they are skipped.
+      # `!cancelled()` keeps this running even when the title checks failed.
+      - name: Check PR is linked to an issue
+        if: ${{ !cancelled() }}
+        # A GitHub API hiccup while labelling must not turn a warning into a
+        # failed required check.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.head_ref }}
+          # `Bot` for Dependabot, github-actions and other app accounts.
+          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          # true when the PR comes from a fork, whose GITHUB_TOKEN is
+          # read-only, so labelling and commenting would fail.
+          IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/lib/board.sh
+
+          if [[ "$HEAD_REF" == release-please--* || "$AUTHOR_TYPE" == "Bot" ]]; then
+            echo "::notice title=Linked issue check skipped::Release and bot PRs are not expected to reference an issue."
+            exit 0
+          fi
+
+          label="no-linked-issue"
+          marker="<!-- no-linked-issue -->"
+          issues="$( { issue_from_branch "$HEAD_REF"; issue_refs_in "$PR_BODY"; } | awk 'NF && !seen[$0]++' | sed 's/^/#/' | paste -sd ' ' -)"
+
+          if [[ -n "$issues" ]]; then
+            echo "Linked issue(s): $issues"
+          else
+            echo "::warning title=No linked issue::Name the branch <type>/<issue>-<slug> or add 'Closes #N' to the PR body."
+          fi
+
+          if [[ "$IS_FORK" == "true" ]]; then
+            echo "::notice title=Fork PR::Skipping label and comment updates; the token is read-only for fork PRs."
+            exit 0
+          fi
+
+          has_label="$(gh api "repos/$GH_REPO/issues/$PR_NUMBER/labels" --jq ".[] | select(.name == \"$label\") | .name")"
+          # Captured whole, not piped to `head`, so a closed pipe cannot
+          # SIGPIPE `gh` mid-pagination.
+          comment_ids="$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\"))) | .id")"
+          comment_id="${comment_ids%%$'\n'*}"
+
+          if [[ -n "$issues" ]]; then
+            if [[ -n "$has_label" ]]; then
+              gh api -X DELETE "repos/$GH_REPO/issues/$PR_NUMBER/labels/$label" >/dev/null
+            fi
+            if [[ -n "$comment_id" ]]; then
+              gh api -X DELETE "repos/$GH_REPO/issues/comments/$comment_id" >/dev/null
+            fi
+            exit 0
+          fi
+
+          body="$marker
+          **No linked issue found.** Every change should trace back to an issue on the board.
+
+          Link one by either:
+          - naming the branch \`<type>/<issue>-<slug>\` (e.g. \`feat/12-parse-aria-upload\`), or
+          - adding \`Closes #N\` to the PR description.
+
+          This is a warning only; it does not block merging."
+
+          if [[ -z "$has_label" ]]; then
+            gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/labels" -f "labels[]=$label" >/dev/null
+          fi
+          if [[ -n "$comment_id" ]]; then
+            gh api -X PATCH "repos/$GH_REPO/issues/comments/$comment_id" -f "body=$body" >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/issues/$PR_NUMBER/comments" -f "body=$body" >/dev/null
+          fi

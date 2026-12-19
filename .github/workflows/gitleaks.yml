@@ -1,0 +1,44 @@
+# Gitleaks: scans commits for committed secrets (tokens, keys, passwords).
+#
+# This is the server-side backstop for the local Lefthook pre-commit scan,
+# which a contributor can skip with `--no-verify` or by not installing hooks.
+#
+# The job id `gitleaks` is a required status check configured by
+# `scripts/setup-github.sh protect`. Do not add a `name:` to the job or rename
+# it, or branch protection will wait for a check that never reports.
+name: Gitleaks
+
+on:
+  # Scan the commits a PR introduces before it can merge.
+  pull_request:
+  # Re-scan main after every merge as a final safety net.
+  push:
+    branches: [main]
+
+# Least privilege: nothing at workflow level; the job asks for what it needs.
+permissions: {}
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    permissions:
+      # Read the repository history to scan it.
+      contents: read
+      # The action lists the PR's commits and comments on any leak it finds.
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the action scans the commit range of the PR or push,
+          # which a shallow clone would not contain.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan for secrets
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          # Used to read PR commits and post leak comments.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No GITLEAKS_LICENSE: a licence is only required for repositories
+          # owned by an organisation, and this one belongs to a personal account.

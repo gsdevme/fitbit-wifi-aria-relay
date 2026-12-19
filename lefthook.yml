@@ -1,0 +1,45 @@
+# Lefthook configuration: local git hooks for this repository.
+#
+# Install once per clone with `lefthook install` (requires `lefthook`, and
+# `gitleaks` for the local secret scan, e.g. `brew install lefthook gitleaks`). All hook logic
+# lives in scripts/git-hooks/ so it can be unit-tested with bats; this file
+# only wires those scripts to git's hook points.
+
+# pre-commit runs before the commit message is even requested.
+pre-commit:
+  commands:
+    # Scan only the staged changes for secrets (tokens, keys, passwords).
+    # --staged: limit the scan to what is about to be committed.
+    # --redact: never echo the secret itself in the hook output.
+    # --no-banner: skip the ASCII-art banner so failures are easy to read.
+    # Without gitleaks on PATH (fresh or cloud environments) the scan is
+    # skipped with a warning rather than blocking every commit, which would
+    # push agents towards --no-verify and skip commit-msg too. The required
+    # `gitleaks` CI check still scans every PR.
+    gitleaks:
+      run: |
+        if ! command -v gitleaks >/dev/null 2>&1; then
+          echo "warning: gitleaks not on PATH; local secret scan skipped (CI still scans the PR). Install: brew install gitleaks" >&2
+          exit 0
+        fi
+        gitleaks git --staged --redact --no-banner
+
+# commit-msg runs after the message is written and can reject or edit it.
+commit-msg:
+  commands:
+    # Enforce Conventional Commits (blocks on failure) and append `Refs #N`
+    # from the branch name when the message names no issue (warns, never
+    # blocks, when no issue can be found).
+    # {1} is the path of the message file git passes as the hook's first arg.
+    conventional-commit:
+      run: scripts/git-hooks/commit-msg.sh {1}
+
+# pre-push runs before anything is sent to the remote.
+pre-push:
+  commands:
+    # Refuse direct pushes to main; changes land via pull request only.
+    # use_stdin: forward git's "<local-ref> <sha> <remote-ref> <sha>" lines to
+    # the script (Lefthook does not pass stdin through by default).
+    protect-main:
+      run: scripts/git-hooks/pre-push.sh
+      use_stdin: true

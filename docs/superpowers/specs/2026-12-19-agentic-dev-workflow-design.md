@@ -25,7 +25,8 @@ close the loop by closing issues and moving board cards.
   allowed (odd, or very low-hanging fruit) but the check happens every time.
 - Conventional Commits everywhere, enforced locally and on PRs.
 - Automated releases (release-please) and dependency updates (Dependabot).
-- Claude code review on PRs via GitHub Actions.
+- Claude code review (`/code-review`) on every PR as the agent's gate before
+  it merges, with no review bot or secret in CI.
 - Superpowers skills drive the agent workflow (brainstorm → plan → execute
   → review → finish).
 - At each break between tasks, Claude enters plan mode so the human can clear
@@ -61,8 +62,19 @@ close the loop by closing issues and moving board cards.
   PR body**. The PR title must be a Conventional Commit; a breaking change is
   declared with a `BREAKING CHANGE:` footer in the PR body so release-please
   sees it on `main`.
-- **Agents never merge.** They open PRs and address review feedback; the human
-  merges.
+- **Agents merge behind a gate.** Once the required checks pass, the agent
+  reads the issue (`gh issue view`) and confirms every acceptance and exit
+  criterion is met and ticked, then runs
+  `/code-review medium --include-nits <PR>` (Claude Code; it reviews the diff
+  only, and `--include-nits` keeps CLAUDE.md rule breaks from being dropped).
+  Only findings marked `important` block: the agent fixes, squashes and
+  re-reviews for at most 3 rounds, fixing cheap nits along the way and listing
+  the rest on the PR as accepted. After a round with no important findings
+  and green checks it merges the head that round reviewed with
+  `gh pr merge --squash --match-head-commit <sha>`. If round 3 still has
+  important findings, or the issue still has unticked human-run hardware
+  acceptance checks, the agent comments on the PR, hands it to the human and
+  enters plan mode instead.
 - Allowed types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`,
   `build`, `ci`, `revert`. **No `chore`.** Breaking changes via a
   `BREAKING CHANGE:` footer only, never `!`.
@@ -96,24 +108,25 @@ Scripts in `.claude/hooks/`, using `gh` and `jq`.
   belongs to and include `Refs #N`, or state why none applies; (2) note if the
   staged work completes, partially completes, or diverges from the issue, and
   update the issue (comment / checklist tick) accordingly. Non-blocking.
-- **Stop**: if the session finished a task (commit made or PR opened since
-  session start), remind Claude to reconcile the board and enter plan mode for
-  the next task.
+- **Stop**: after a commit or a new PR, remind Claude to reconcile the issue
+  and carry on through the merge gate; once `gh pr view` confirms the PR is
+  merged, remind it to move the issue to Done and enter plan mode for the next
+  task. A merge that failed or cannot be confirmed gets the gate reminder.
+
+Board moves are made by the agent, not by CI: `scripts/board-status.sh <N>
+<Status>` looks up the issue's card and the Status option ids on the board
+with `gh project field-list` / `item-list` and sets them with
+`gh project item-edit`, under the agent's own `gh` login. The agent moves the
+card to In Progress when it starts, In Review when it opens the PR and Done
+after it merges.
 
 ### Layer 3 — GitHub Actions
 
 - `pr-lint.yml`: PR title is a valid Conventional Commit
   (`amannn/action-semantic-pull-request`, types restricted as above). Warn
   (label `no-linked-issue` + comment) if the PR body/branch links no issue.
-- `claude-review.yml`: Claude code review on PR open/sync, plus `@claude`
-  mentions (`anthropics/claude-code-action`). Needs `CLAUDE_CODE_OAUTH_TOKEN`
-  or `ANTHROPIC_API_KEY` secret.
-- `reconcile.yml`: on PR opened → move linked issues to **In Review**; on PR
-  merged → linked issues closed (native `Closes #N`) and moved to **Done**;
-  post a reconciliation comment on the PR listing issues closed, issues
-  referenced but left open, and commits with no issue. Needs a `PROJECT_TOKEN`
-  secret (PAT with `project` scope) because `GITHUB_TOKEN` cannot write to a
-  user-owned Projects v2 board.
+- `ci.yml`: shellcheck, bats and actionlint over the repository's tooling.
+- `gitleaks.yml`: secret scan on every PR and push to `main`.
 - `release-please.yml`: `release-type: simple` with manifest config; opens/
   maintains a release PR from Conventional Commits on `main`, tags and creates
   GitHub releases on merge.
@@ -126,13 +139,16 @@ Scripts in `.claude/hooks/`, using `gh` and `jq`.
 - Repo settings: public, squash-merge only, squash message = PR title + body,
   delete branches on merge. Branch protection on `main`: PR required, **no
   approval count** (solo repo), required checks `pr-lint` and `gitleaks`
-  (firmware `build` added in the firmware epic). Claude review is advisory.
+  (firmware `build` added in the firmware epic). Code review happens locally
+  (`/code-review`) as the agent's merge gate, not in CI.
 - Claude runs this setup with `gh` (already authenticated with `repo`,
   `project`, `workflow`). Manual steps for the human, as a checklist: enable
-  the Project's built-in workflows (web UI only) and add the secrets
-  `PROJECT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`.
+  the Project's built-in workflows (web UI only) and add the optional
+  `RELEASE_PLEASE_TOKEN` secret. No secret is needed for board moves or
+  review: both run locally through `gh` and Claude Code.
 - Project (v2) "Aria Relay" with Status: Backlog, Ready, In Progress,
-  In Review, Done. Built-in workflows: item added → Backlog; closed → Done.
+  In Review, Done. Built-in workflows: item added → Backlog; closed → Done
+  (a backstop for the agent's own moves).
 - Labels: `type:feat`, `type:fix`, `type:docs`, `type:ci`, `epic`,
   `no-linked-issue`, `dependencies`.
 - Issue templates: feature, bug, task (each with acceptance criteria and
@@ -142,14 +158,21 @@ Scripts in `.claude/hooks/`, using `gh` and `jq`.
 
 Project `CLAUDE.md` documents the loop:
 
-1. Pick a Ready issue (or create one); move to In Progress; branch
-   `<type>/<N>-<slug>`.
+1. Pick a Ready issue (or create one); move to In Progress
+   (`scripts/board-status.sh`); branch `<type>/<N>-<slug>`.
 2. Superpowers: brainstorming → writing-plans → subagent-driven-development /
    TDD → requesting-code-review → finishing-a-development-branch.
 3. Commit with reconciliation (hooks do the checking).
-4. Open PR with `Closes #N`; Claude review; address findings; the human
-   squash-merges; reconcile.yml closes out.
-5. **At each break between tasks, enter plan mode** so the human can clear
+4. Open PR with `Closes #N`; move the issue to In Review.
+5. Merge gate: once `pr-lint`, `gitleaks` and `ci` pass, read the issue and
+   confirm its criteria are met and ticked; run
+   `/code-review medium --include-nits <PR>`; fix, squash and force-push
+   important findings, for at most 3 rounds (nits are fixed when cheap or
+   listed on the PR as accepted); once a round has no important findings,
+   `gh pr merge --squash --match-head-commit <reviewed sha>` and move the
+   issue to Done. Unticked hardware acceptance checks, or important findings
+   left after round 3, send the PR to the human instead.
+6. **At each break between tasks, enter plan mode** so the human can clear
    context and approve the next plan.
 
 Large multi-phase work uses an epic issue + phase issues (task-list links).
@@ -189,5 +212,4 @@ workflow needs from it:
 ## Builder's discretion
 
 - Exact shell implementation of hooks and regexes.
-- Wording of injected context and reconciliation comments.
-- Whether reconcile logic uses `gh` CLI in a script or `actions/github-script`.
+- Wording of injected context.

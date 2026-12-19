@@ -1,0 +1,5 @@
+# Issue chooser configuration.
+# Blank issues are disabled so every issue starts from a form with a summary,
+# acceptance criteria and an exit-criteria checklist. The agent confirms
+# those criteria before merging, and the board reconciliation relies on them.
+blank_issues_enabled: false
