@@ -1,0 +1,35 @@
+# Issue form: Bug.
+# Every form shares the same three required sections so issues are uniformly
+# actionable: a summary, acceptance criteria and an exit-criteria checklist.
+name: Bug
+description: Report something that is not working.
+# Applied automatically so the board and release notes can group fixes.
+labels: ["type:fix"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What is wrong? Include steps to reproduce, expected and actual behaviour.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance criteria
+      description: Observable behaviour that must be true when this is done. Before merging, the agent reads the issue and confirms each of these is met and ticked.
+      placeholder: |
+        - Given ..., when ..., then ...
+    validations:
+      required: true
+  - type: textarea
+    id: exit-criteria
+    attributes:
+      label: Exit criteria
+      description: The checklist that must be ticked before the issue is closed.
+      value: |
+        - [ ] Acceptance criteria met
+        - [ ] Tests added or updated
+        - [ ] Docs updated where behaviour changed
+    validations:
+      required: true
