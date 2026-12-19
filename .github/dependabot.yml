@@ -1,0 +1,21 @@
+# Dependabot keeps pinned GitHub Actions SHAs current. Every action is pinned to
+# a full commit SHA with a version comment, and Dependabot updates both.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Dependabot renders `<prefix>(<scope>): <message>`; for this ecosystem the
+    # scope is `deps`, giving `ci(deps): bump ...` (a Conventional Commit that
+    # passes the PR title lint).
+    commit-message:
+      prefix: ci
+      include: scope
+    labels:
+      - dependencies
+    # One PR for all action updates each week.
+    groups:
+      actions:
+        patterns:
+          - "*"
