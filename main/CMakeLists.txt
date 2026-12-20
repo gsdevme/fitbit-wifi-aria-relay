@@ -1,4 +1,6 @@
-# Application entry point: validates the site config at boot.
-idf_component_register(SRCS "main.c"
+# Application entry point: validates the site config at boot, joins the
+# upstream Wi-Fi and drives the status LED.
+idf_component_register(SRCS "main.c" "status_led.c" "wifi_sta.c"
                        INCLUDE_DIRS "."
-                       REQUIRES nvs_flash esp_app_format esp_hw_support log site_config)
+                       REQUIRES nvs_flash esp_app_format esp_hw_support log site_config backoff
+                                esp_driver_gpio esp_timer esp_wifi esp_netif esp_event)

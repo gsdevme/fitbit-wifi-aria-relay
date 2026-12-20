@@ -92,9 +92,9 @@ flash `site-nvs.bin` at `0x10000` again afterwards.
 ### Checking the serial log
 
 The board logs over its native USB port at boot. Open it with any serial
-monitor, for example `python -m serial.tools.miniterm <port> 115200`. For now
-the serial log is the only report; the relay does not start its access point
-yet.
+monitor, for example `python -m serial.tools.miniterm <port> 115200`. With a
+good config the relay joins your Wi-Fi as a client; it does not start its own
+access point yet, so the serial log and the LED are the only reports.
 
 - Good config: `aria-relay <version>`, one line per setting (the passphrase
   shows only its length), then `site config ok`.
@@ -105,10 +105,50 @@ yet.
 - Invalid config: `site config invalid: <reason>`, then `AP not started`.
   Fix the value named in the reason, rebuild the image and flash `0x10000`.
 
-The board then stays idle and repeats the status line (`site config ok`, or
-the error line and `AP not started`) every 10 seconds, so opening the monitor
-late is fine. Press RESET to see the full boot log again. It does not crash
-or reboot.
+With a good config the relay then joins the upstream Wi-Fi:
+
+- `upstream not started` (error, repeated every 10 seconds): Wi-Fi setup
+  failed at boot; see the error line logged at boot for the cause.
+- `upstream connecting`: joining; repeated every 10 seconds until it is up.
+- `upstream up: ip <a.b.c.d> dns <a.b.c.d>`: got an address; also the 10
+  second status line while connected. `dns none` means the lease carried no
+  DNS server.
+- `upstream disconnected (reason <N>), retry in <ms> ms` (warning): the link
+  dropped or the join failed. Retries wait 1, 2, 4, 8 and 16 seconds, then
+  30 seconds, forever. `<N>` is the ESP-IDF Wi-Fi disconnect reason code.
+- `upstream lost ip` (warning): an IP lease expired, or the station stayed
+  disconnected past the IP-lost interval; the relay shows the joining LED
+  until it gets an address again.
+- `esp_wifi_connect (<why>) failed: <err>, retry in <ms> ms` (error, rare):
+  the driver refused to start a join; it is retried on the same schedule.
+
+The status LED (blue, GPIO8) shows the same state:
+
+| LED | Meaning |
+| --- | --- |
+| Off | No config, or a fault |
+| Fast blink | Joining the upstream Wi-Fi |
+| Solid | Upstream Wi-Fi up |
+| Double blink | Reserved for "scale connected" (a later phase) |
+
+Without a usable config the board stays idle and repeats the error line and
+`AP not started` every 10 seconds, so opening the monitor late is fine. Press
+RESET to see the full boot log again. It does not crash or reboot.
+
+### Bench tooling on macOS
+
+Docker cannot pass USB through on macOS, so flashing and the serial monitor
+run natively. With [uv](https://docs.astral.sh/uv/) nothing needs a global
+`pip install`:
+
+```bash
+uv tool install esptool
+
+NVS_PARTITION_GEN="uv run --no-project --with esp-idf-nvs-partition-gen python -m esp_idf_nvs_partition_gen" \
+  scripts/gen-site-nvs.sh
+
+uv run --with pyserial python -m serial.tools.miniterm <port> 115200
+```
 
 ### Building
 
@@ -116,8 +156,13 @@ Releases are built by CI. To build locally, run `idf.py build` with ESP-IDF
 v5.5.7, or use Espressif's container:
 
 ```bash
-docker run --rm -v "$PWD:/project" -w /project -e IDF_TARGET=esp32c3 espressif/idf:v5.5.7 idf.py build
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project -e IDF_TARGET=esp32c3 -e IDF_COMPONENT_MANAGER=0 -e CCACHE_DISABLE=1 espressif/idf:v5.5.7 idf.py build
 ```
+
+The image runs as your user so `build/` is not root-owned on Linux.
+`IDF_COMPONENT_MANAGER=0` and `CCACHE_DISABLE=1` are needed because a non-root
+user cannot write the component manager's or ccache's directories in the
+image; the project has no managed components.
 
 The bins land in `build/`: `bootloader/bootloader.bin`,
 `partition_table/partition-table.bin` and `aria-relay.bin`, at the same

@@ -25,8 +25,10 @@
  * A key whose stored value does not fit its buffer (ESP_ERR_NVS_INVALID_LENGTH),
  * or that cannot be read for any other reason, is reported as that key's
  * parse error rather than as a load failure, since every such value is
- * longer than its rule allows. A key stored with a non-string type makes
- * nvs_get_str() return ESP_ERR_NVS_NOT_FOUND, so it is treated as absent.
+ * longer than its rule allows. Only ESP_ERR_NVS_NOT_FOUND is treated as
+ * absent. A key stored with a non-string type is reported as that key's
+ * parse error (nvs_get_str() returns ESP_ERR_NVS_TYPE_MISMATCH for it;
+ * should the IDF report NOT_FOUND instead, the key reads as absent).
  * When several keys fail, the first in
  * site_config_err_t order is reported, as site_config_parse() does.
  *

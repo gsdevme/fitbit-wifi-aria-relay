@@ -125,7 +125,7 @@ cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-di
 ```
 
 The firmware build runs in the `ci` job; locally:
-`docker run --rm -v "$PWD:/project" -w /project -e IDF_TARGET=esp32c3 espressif/idf:v5.5.7 idf.py build`.
+`docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/project" -w /project -e IDF_TARGET=esp32c3 -e IDF_COMPONENT_MANAGER=0 -e CCACHE_DISABLE=1 espressif/idf:v5.5.7 idf.py build`.
 
 ## Setup
 

@@ -41,8 +41,9 @@ typedef struct {
  *                 earlier key has already failed.
  * @param fail_err The parse error that reports this key.
  *
- * A key stored with a non-string type makes nvs_get_str() return
- * ESP_ERR_NVS_NOT_FOUND, so it is treated as absent.
+ * Only ESP_ERR_NVS_NOT_FOUND counts as absent. Any other error, including
+ * ESP_ERR_NVS_TYPE_MISMATCH for a key stored with a non-string type, is
+ * reported as that key's parse error.
  */
 static void read_key(nvs_handle_t h, const char *key, char *buf, size_t len,
                      const char **value, site_config_err_t *err,
