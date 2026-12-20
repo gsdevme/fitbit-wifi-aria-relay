@@ -5,3 +5,5 @@ CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 # The Super Mini has no USB-UART bridge; it logs over the native USB Serial/JTAG.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# DHCP/router-visible name of the upstream station (lwIP default is "espressif").
+CONFIG_LWIP_LOCAL_HOSTNAME="aria-relay"
