@@ -32,5 +32,14 @@ target_include_directories(test_site_config PRIVATE ${COMPONENTS_DIR}/site_confi
 target_compile_options(test_site_config PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(test_site_config PRIVATE unity)
 
+add_executable(test_backoff
+    test_backoff.c
+    ${COMPONENTS_DIR}/backoff/backoff.c
+)
+target_include_directories(test_backoff PRIVATE ${COMPONENTS_DIR}/backoff/include)
+target_compile_options(test_backoff PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_backoff PRIVATE unity)
+
 enable_testing()
 add_test(NAME test_site_config COMMAND test_site_config)
+add_test(NAME test_backoff COMMAND test_backoff)
