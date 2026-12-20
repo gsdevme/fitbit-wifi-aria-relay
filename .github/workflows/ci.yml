@@ -1,9 +1,12 @@
-# CI: lints and tests the shell scripts and workflows that make up this
-# repository's tooling.
+# CI: lints and tests the repository's tooling and builds the firmware.
 #
 # - shellcheck: static analysis of every script under scripts/ and of the
 #   Claude Code hooks.
 # - bats: the unit tests in tests/.
+# - host tests: the firmware's pure-C components built with the runner's
+#   cmake and gcc and run under Unity (tests/host/).
+# - firmware build: `idf.py build` for the esp32c3 target inside Espressif's
+#   ESP-IDF container, so a change that breaks the firmware cannot merge.
 # - actionlint: validates the workflow files (and shellchecks their `run:`
 #   blocks, since shellcheck is on PATH).
 #
@@ -50,6 +53,30 @@ jobs:
 
       - name: bats
         run: bats tests/
+
+      # Host tests run before the slow firmware build so a logic failure
+      # reports quickly. Unity is fetched at configure time (pinned by commit
+      # in tests/host/CMakeLists.txt). build/host sits inside the IDF build
+      # directory but does not clash with it: idf.py only needs build/ to
+      # hold no foreign CMakeCache.txt, and the host cache lives one level
+      # down.
+      - name: host tests
+        run: |
+          cmake -S tests/host -B build/host
+          cmake --build build/host
+          ctest --test-dir build/host --output-on-failure
+
+      # Builds the firmware in the espressif/idf container. The action runs
+      # `bash -c '... && <command>'`, so `command` must not contain single
+      # quotes. Dependabot only bumps the action SHA; the ESP-IDF version is
+      # bumped deliberately here (and in release-please.yml) because a new
+      # IDF release can change the build or the sdkconfig defaults.
+      - name: firmware build
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
+        with:
+          esp_idf_version: v5.5.7
+          target: esp32c3
+          command: idf.py build
 
       # The official download script, fetched from the commit tagged v1.7.12
       # so the installer itself is pinned, then asked for that same version.

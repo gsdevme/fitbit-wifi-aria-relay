@@ -14,6 +14,115 @@ under its own epic; see the
 
 ![Wiring diagram: the scale joins only the relay over 802.11b; the relay joins UniFi as one client and NATs the scale's traffic to the local DNS and the Home Assistant add-on; phones are kicked off the relay, and UniFi refuses the scale](docs/images/relay-wiring.svg)
 
+## Flashing
+
+The firmware and the site config are flashed separately. Each release ships
+the firmware; your Wi-Fi details go into a small NVS image that you build
+yourself and never commit.
+
+You need a clone of this repository (for `site-config.conf.example` and
+`scripts/gen-site-nvs.sh`), Python 3 and two packages. Neither needs a full
+ESP-IDF install.
+
+```bash
+pip install "esptool>=5" esp-idf-nvs-partition-gen
+```
+
+1. Download the bins from a
+   [GitHub release](https://github.com/gsdevme/fitbit-wifi-aria-relay/releases).
+   Each release has four:
+
+   | Asset | Offset |
+   | --- | --- |
+   | `aria-relay-<version>-bootloader.bin` | `0x0` |
+   | `aria-relay-<version>-partition-table.bin` | `0x8000` |
+   | `aria-relay-<version>-app.bin` | `0x20000` |
+   | `aria-relay-<version>-merged.bin` | `0x0` (all three in one image) |
+
+2. Copy the example config and fill it in. `site-config.conf` is gitignored;
+   never commit it. The comments in the example describe each key. Every
+   value must be edited: the generator refuses any value still containing
+   `CHANGE_ME`, and the firmware rejects the example's all-zero
+   `allow_macs` placeholder.
+
+   ```bash
+   cp site-config.conf.example site-config.conf
+   ```
+
+3. Build the NVS image. This writes `site-nvs.bin` in the repository root
+   (gitignored); run it from there.
+
+   ```bash
+   scripts/gen-site-nvs.sh
+   ```
+
+4. Connect the board over USB and flash the firmware and the config in one
+   call. The config goes in the `site` partition at `0x10000`.
+
+   ```bash
+   esptool --chip esp32c3 write-flash \
+     0x0 aria-relay-<version>-bootloader.bin \
+     0x8000 aria-relay-<version>-partition-table.bin \
+     0x10000 site-nvs.bin \
+     0x20000 aria-relay-<version>-app.bin
+   ```
+
+To change the config later, edit `site-config.conf`, rebuild the image and
+flash only the `site` partition:
+
+```bash
+scripts/gen-site-nvs.sh
+esptool --chip esp32c3 write-flash 0x10000 site-nvs.bin
+```
+
+### Using the merged image
+
+The merged image covers the flash from `0x0` past `0x20000`, including the
+`site` partition, so esptool will not take it and the NVS image in one call.
+Flash it first, then the config:
+
+```bash
+esptool --chip esp32c3 write-flash 0x0 aria-relay-<version>-merged.bin
+esptool --chip esp32c3 write-flash 0x10000 site-nvs.bin
+```
+
+Flashing the merged image wipes the site config. Every time you flash it,
+flash `site-nvs.bin` at `0x10000` again afterwards.
+
+### Checking the serial log
+
+The board logs over its native USB port at boot. Open it with any serial
+monitor, for example `python -m serial.tools.miniterm <port> 115200`. For now
+the serial log is the only report; the relay does not start its access point
+yet.
+
+- Good config: `aria-relay <version>`, one line per setting (the passphrase
+  shows only its length), then `site config ok`.
+- No config flashed: `site config missing: ... (flash a site NVS image at
+  0x10000)`, then `AP not started`.
+- Config unreadable: `site config unreadable: ... (regenerate and re-flash the
+  site NVS image at 0x10000)`, then `AP not started`.
+- Invalid config: `site config invalid: <reason>`, then `AP not started`.
+  Fix the value named in the reason, rebuild the image and flash `0x10000`.
+
+The board then stays idle and repeats the status line (`site config ok`, or
+the error line and `AP not started`) every 10 seconds, so opening the monitor
+late is fine. Press RESET to see the full boot log again. It does not crash
+or reboot.
+
+### Building
+
+Releases are built by CI. To build locally, run `idf.py build` with ESP-IDF
+v5.5.7, or use Espressif's container:
+
+```bash
+docker run --rm -v "$PWD:/project" -w /project -e IDF_TARGET=esp32c3 espressif/idf:v5.5.7 idf.py build
+```
+
+The bins land in `build/`: `bootloader/bootloader.bin`,
+`partition_table/partition-table.bin` and `aria-relay.bin`, at the same
+offsets as above.
+
 ## Development
 
 The project is built mostly by Claude agents, with GitHub Issues and a GitHub Project as the source of truth

@@ -1,0 +1,36 @@
+# Host unit tests for the firmware's pure-C components.
+#
+# Builds the ESP-IDF-free sources with the host compiler and runs them under
+# Unity (fetched at configure time). Run from the repository root:
+#
+#   cmake -S tests/host -B build/host
+#   cmake --build build/host
+#   ctest --test-dir build/host --output-on-failure
+
+cmake_minimum_required(VERSION 3.16)
+project(aria_relay_host_tests C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+include(FetchContent)
+FetchContent_Declare(
+    unity
+    GIT_REPOSITORY https://github.com/ThrowTheSwitch/Unity.git
+    GIT_TAG b6763fbd9cedfacaa89e2ad9fd00d615a234e355 # v2.7.0
+)
+FetchContent_MakeAvailable(unity)
+
+set(COMPONENTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../components)
+
+add_executable(test_site_config
+    test_site_config.c
+    ${COMPONENTS_DIR}/site_config/site_config.c
+)
+target_include_directories(test_site_config PRIVATE ${COMPONENTS_DIR}/site_config/include)
+target_compile_options(test_site_config PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_site_config PRIVATE unity)
+
+enable_testing()
+add_test(NAME test_site_config COMMAND test_site_config)
