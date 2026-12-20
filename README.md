@@ -93,8 +93,8 @@ flash `site-nvs.bin` at `0x10000` again afterwards.
 
 The board logs over its native USB port at boot. Open it with any serial
 monitor, for example `python -m serial.tools.miniterm <port> 115200`. With a
-good config the relay joins your Wi-Fi as a client; it does not start its own
-access point yet, so the serial log and the LED are the only reports.
+good config the relay joins your Wi-Fi as a client and starts its own
+access point for the scale, so the serial log and the LED report both.
 
 - Good config: `aria-relay <version>`, one line per setting (the passphrase
   shows only its length), then `site config ok`.
@@ -122,6 +122,46 @@ With a good config the relay then joins the upstream Wi-Fi:
 - `esp_wifi_connect (<why>) failed: <err>, retry in <ms> ms` (error, rare):
   the driver refused to start a join; it is retried on the same schedule.
 
+The access point line follows the upstream line every 10 seconds:
+
+- `ap up: hidden <0|1>, tx_power <N>, scale connected|absent`: the access
+  point is running; `hidden 1` means it does not broadcast its SSID,
+  `tx_power` is the radio's current transmit power cap in 0.25 dBm units
+  (`tx_power ?` if the driver cannot report it), and `scale connected` means
+  an allowlisted scale is associated.
+- `AP not started` (error): Wi-Fi started but the access point did not (the
+  upstream link still works; see `AP setup failed` at boot), or the config was
+  unusable. It follows `upstream not started` when Wi-Fi setup failed.
+
+The access point hands the scale an address on its own subnet,
+`10.73.0.0/24` (the relay is `10.73.0.1`), chosen to stay clear of common home
+LAN ranges. It starts on channel 1 and moves to the upstream link's channel
+once the relay joins upstream.
+
+These access point lines are logged only when their event happens, not
+every 10 seconds:
+
+- `AP setup failed: <err>, starting upstream only` (error, at boot): the
+  access point could not be configured; the relay joins upstream without it.
+- `AP rejected the 64-hex PSK; use the 8-63 character passphrase in site
+  config` (error, at boot, before `AP setup failed`): `wifi_pass` is a
+  64-hex PSK and the access point would not take it; set `wifi_pass` to the
+  network's passphrase instead.
+- `tx_power set to <N> (0.25 dBm)`: logged once after Wi-Fi starts, with the
+  transmit power cap the driver reports after applying it (the requested
+  value if it cannot report it). If that first attempt failed, or the driver
+  could not report the value, it is retried when the relay joins upstream
+  and logged then.
+- `upstream subnet overlaps AP subnet 10.73.0.0/24` (error): the home network
+  uses addresses in the access point's subnet, so the scale's traffic cannot
+  be routed upstream reliably.
+- `tx_power drifted to <N>, re-applied <M>` (warning): joining the upstream
+  network replaced the transmit power cap, so the relay set it back.
+- `scale connected aa:bb:cc:dd:ee:ff`: an allowlisted scale associated.
+  `scale disconnected aa:bb:cc:dd:ee:ff` follows when it leaves.
+- `kicked aa:bb:cc:dd:ee:ff (not on allowlist)` (warning): a station that is
+  not in `allow_macs` associated and was disconnected.
+
 The status LED (blue, GPIO8) shows the same state:
 
 | LED | Meaning |
@@ -129,7 +169,7 @@ The status LED (blue, GPIO8) shows the same state:
 | Off | No config, or a fault |
 | Fast blink | Joining the upstream Wi-Fi |
 | Solid | Upstream Wi-Fi up |
-| Double blink | Reserved for "scale connected" (a later phase) |
+| Double blink | Scale connected (upstream up) |
 
 Without a usable config the board stays idle and repeats the error line and
 `AP not started` every 10 seconds, so opening the monitor late is fine. Press

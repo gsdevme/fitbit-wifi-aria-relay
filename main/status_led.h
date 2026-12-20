@@ -22,7 +22,7 @@ typedef enum {
     STATUS_LED_OFF,        /**< LED off. */
     STATUS_LED_CONNECTING, /**< 5 Hz blink while the upstream link comes up. */
     STATUS_LED_UP,         /**< Solid on while the upstream link is up. */
-    STATUS_LED_SCALE,      /**< Double blink once a second (reserved for phase 3). */
+    STATUS_LED_SCALE,      /**< Double blink once a second: upstream up and the scale associated. */
 } status_led_state_t;
 
 /**

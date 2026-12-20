@@ -2,6 +2,12 @@
  * @file wifi_sta.c
  * @brief Upstream Wi-Fi station: join, reconnect with backoff, DNS capture.
  *
+ * The driver runs in APSTA mode: wifi_sta_start() also configures the scale
+ * access point (wifi_ap.c) before starting Wi-Fi, then applies its TX power
+ * cap, and re-applies it on every association and got-IP in case joining
+ * upstream replaced it. If the access point cannot be configured, the mode
+ * goes back to STA and the station starts upstream-only.
+ *
  * Event flow:
  * - WIFI_EVENT_STA_START: connect immediately.
  * - WIFI_EVENT_STA_DISCONNECTED (also raised by a failed join): mark the
@@ -19,10 +25,14 @@
  *   dropped.
  * - WIFI_EVENT_STA_CONNECTED: mark the station associated and cancel any
  *   pending retry, so a stale retry cannot break a join that is waiting for
- *   DHCP. RETRY events are dropped while associated.
- * - IP_EVENT_STA_GOT_IP: cancel any pending retry, reset the backoff, record
- *   the IP and the lease's main DNS server (the previous lease's DNS is
- *   cleared first), mark the link up.
+ *   DHCP, and re-check the TX power cap. RETRY events are dropped while
+ *   associated.
+ * - IP_EVENT_STA_GOT_IP: cancel any pending retry, reset the backoff,
+ *   re-check the TX power cap, warn if the lease's network overlaps the AP
+ *   subnet, record the IP and the lease's main DNS server (the previous
+ *   lease's DNS is cleared first), mark the link up. The LED shows the scale
+ *   pattern if the scale is associated with the access point, solid
+ *   otherwise.
  * - IP_EVENT_STA_LOST_IP: an IP lease expired, or the station stayed
  *   disconnected past the IP-lost interval: clear the IP, go back to
  *   connecting. No reconnect is forced; a disconnect already has a retry
@@ -55,6 +65,7 @@
 
 #include "backoff.h"
 #include "status_led.h"
+#include "wifi_ap.h"
 
 static const char *TAG = "wifi_sta";
 
@@ -193,11 +204,14 @@ static void on_retry(uint32_t gen)
 
 /**
  * @brief Handle association: cancel any pending retry while DHCP runs.
+ *
+ * Also re-applies the TX power cap if joining replaced it.
  */
 static void on_connected(void)
 {
     s_associated = true;
     cancel_retry();
+    wifi_ap_enforce_tx_power();
     ESP_LOGD(TAG, "upstream associated, waiting for dhcp");
 }
 
@@ -224,7 +238,9 @@ static void on_disconnected(const wifi_event_sta_disconnected_t *ev)
  * @brief Handle a DHCP lease: record IP and DNS, mark the link up.
  *
  * Cancels any pending retry, which a failed connect call or a late duplicate
- * disconnect may have armed while the join was in flight.
+ * disconnect may have armed while the join was in flight, re-applies the TX
+ * power cap if joining replaced it, and warns if the lease's network
+ * overlaps the AP subnet.
  *
  * @param ev The got-IP event data.
  */
@@ -233,6 +249,8 @@ static void on_got_ip(const ip_event_got_ip_t *ev)
     s_associated = true;
     cancel_retry();
     backoff_reset(&s_backoff);
+    wifi_ap_enforce_tx_power();
+    wifi_ap_check_upstream_subnet(&ev->ip_info);
 
     esp_netif_dns_info_t dns = {0};
     esp_err_t e = esp_netif_get_dns_info(s_netif, ESP_NETIF_DNS_MAIN, &dns);
@@ -255,7 +273,7 @@ static void on_got_ip(const ip_event_got_ip_t *ev)
     dns_set = s_dns_set;
     taskEXIT_CRITICAL(&s_lock);
 
-    status_led_set(STATUS_LED_UP);
+    status_led_set(wifi_ap_led_when_up());
     if (dns_set) {
         ESP_LOGI(TAG, "upstream up: ip " IPSTR " dns " IPSTR, IP2STR(&ip), IP2STR(&dns_ip));
     } else {
@@ -340,6 +358,32 @@ static esp_err_t fail(const char *what, esp_err_t e)
     return e;
 }
 
+/**
+ * @brief Configure the access point, or fall back to station-only mode.
+ *
+ * On failure wifi_ap_configure() has already removed any AP netif and AP
+ * handler it created; this logs `AP setup failed: <err>, starting upstream
+ * only` and switches the mode back to WIFI_MODE_STA, so the driver never runs
+ * a half-configured soft-AP; wifi_ap_started() then stays false.
+ *
+ * @param cfg Validated site config.
+ * @return ESP_OK if the AP is configured or the fall-back succeeded; the
+ *         esp_wifi_set_mode() error (already logged) if the mode could not be
+ *         switched back, in which case Wi-Fi must not start.
+ */
+static esp_err_t start_ap_or_fall_back(const site_config_t *cfg)
+{
+    esp_err_t e = wifi_ap_configure(cfg);
+    if (e == ESP_OK) {
+        return ESP_OK;
+    }
+    ESP_LOGE(TAG, "AP setup failed: %s, starting upstream only", esp_err_to_name(e));
+    if ((e = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) {
+        return fail("esp_wifi_set_mode(STA)", e);
+    }
+    return ESP_OK;
+}
+
 esp_err_t wifi_sta_start(const site_config_t *cfg)
 {
     esp_err_t e;
@@ -404,7 +448,7 @@ esp_err_t wifi_sta_start(const site_config_t *cfg)
         memcpy(wcfg.sta.bssid, cfg->bssid.b, sizeof wcfg.sta.bssid);
     }
 
-    if ((e = esp_wifi_set_mode(WIFI_MODE_STA)) != ESP_OK) {
+    if ((e = esp_wifi_set_mode(WIFI_MODE_APSTA)) != ESP_OK) {
         return fail("esp_wifi_set_mode", e);
     }
     e = esp_wifi_set_config(WIFI_IF_STA, &wcfg);
@@ -415,9 +459,13 @@ esp_err_t wifi_sta_start(const site_config_t *cfg)
     if ((e = esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N)) != ESP_OK) {
         return fail("esp_wifi_set_protocol", e);
     }
+    if ((e = start_ap_or_fall_back(cfg)) != ESP_OK) {
+        return e;
+    }
     if ((e = esp_wifi_start()) != ESP_OK) {
         return fail("esp_wifi_start", e);
     }
+    wifi_ap_on_wifi_started();
     return ESP_OK;
 }
 
