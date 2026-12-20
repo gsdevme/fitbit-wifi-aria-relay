@@ -7,7 +7,8 @@
  * and again every 10 seconds while idle, so a serial monitor opened late
  * still sees it. A missing or invalid config, or a failure to initialise the
  * default `nvs` partition, is logged and never aborts: no crash and no
- * reboot loop. The relay AP and upstream Wi-Fi arrive in later phases.
+ * reboot loop. The status LED is initialised first and left off. The relay
+ * AP and upstream Wi-Fi arrive in later phases.
  */
 
 #include <string.h>
@@ -22,6 +23,7 @@
 
 #include "site_config.h"
 #include "site_config_nvs.h"
+#include "status_led.h"
 
 static const char *TAG = "aria-relay";
 
@@ -93,6 +95,8 @@ static void log_status(esp_err_t e, site_config_err_t parse_err)
 
 void app_main(void)
 {
+    status_led_init();
+    status_led_set(STATUS_LED_OFF);
     init_default_nvs();
     ESP_LOGI(TAG, "aria-relay %s", esp_app_get_description()->version);
 
