@@ -40,6 +40,18 @@ target_include_directories(test_backoff PRIVATE ${COMPONENTS_DIR}/backoff/includ
 target_compile_options(test_backoff PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(test_backoff PRIVATE unity)
 
+add_executable(test_allowlist
+    test_allowlist.c
+    ${COMPONENTS_DIR}/allowlist/allowlist.c
+)
+target_include_directories(test_allowlist PRIVATE
+    ${COMPONENTS_DIR}/allowlist/include
+    ${COMPONENTS_DIR}/site_config/include
+)
+target_compile_options(test_allowlist PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_allowlist PRIVATE unity)
+
 enable_testing()
 add_test(NAME test_site_config COMMAND test_site_config)
 add_test(NAME test_backoff COMMAND test_backoff)
+add_test(NAME test_allowlist COMMAND test_allowlist)
