@@ -2,15 +2,17 @@
  * @file main.c
  * @brief aria-relay firmware entry point.
  *
- * Phase 2 boots, reports the firmware version, validates the site config
- * flashed to the `site` partition and, when it is valid, joins the upstream
- * Wi-Fi network (see wifi_sta.h). The one-line config outcome, followed by
- * the upstream link state once Wi-Fi has started, is logged at boot and
- * again every 10 seconds, so a serial monitor opened late still sees it. A
- * missing or invalid config, a Wi-Fi start failure, or a failure to
+ * Boots, reports the firmware version, validates the site config flashed to
+ * the `site` partition and, when it is valid, joins the upstream Wi-Fi
+ * network (see wifi_sta.h) and runs the scale-only access point (see
+ * wifi_ap.h). The one-line config outcome, followed by the upstream link
+ * state and the access point state once Wi-Fi has started, is logged at boot
+ * and again every 10 seconds, so a serial monitor opened late still sees it.
+ * A missing or invalid config, a Wi-Fi or AP start failure, or a failure to
  * initialise the default `nvs` partition, is logged and never aborts: no
- * crash and no reboot loop. The status LED is initialised first and stays
- * off unless Wi-Fi starts. The relay AP arrives in a later phase.
+ * crash and no reboot loop. An AP failure leaves upstream running, and the
+ * status then reports `AP not started` after the upstream line. The status
+ * LED is initialised first and stays off unless Wi-Fi starts.
  */
 
 #include <stdbool.h>
@@ -27,6 +29,7 @@
 #include "site_config.h"
 #include "site_config_nvs.h"
 #include "status_led.h"
+#include "wifi_ap.h"
 #include "wifi_sta.h"
 
 static const char *TAG = "aria-relay";
@@ -116,6 +119,30 @@ static void log_upstream(void)
     }
 }
 
+/**
+ * @brief Log the access point state, or an error when Wi-Fi started but the
+ * access point did not.
+ *
+ * The line is `ap up: hidden <0|1>, tx_power <N>, scale connected|absent`,
+ * where N is the driver's current TX power cap in 0.25 dBm units, or `?` if
+ * it cannot be read.
+ */
+static void log_ap(void)
+{
+    if (!wifi_ap_started()) {
+        ESP_LOGE(TAG, "AP not started");
+        return;
+    }
+    int hidden = wifi_ap_hidden() ? 1 : 0;
+    const char *scale = wifi_ap_scale_connected() ? "connected" : "absent";
+    int8_t power;
+    if (wifi_ap_tx_power(&power)) {
+        ESP_LOGI(TAG, "ap up: hidden %d, tx_power %d, scale %s", hidden, (int)power, scale);
+    } else {
+        ESP_LOGI(TAG, "ap up: hidden %d, tx_power ?, scale %s", hidden, scale);
+    }
+}
+
 void app_main(void)
 {
     status_led_init();
@@ -136,8 +163,10 @@ void app_main(void)
         log_status(e, parse_err);
         if (wifi_started) {
             log_upstream();
+            log_ap();
         } else if (e == ESP_OK && parse_err == SITE_CONFIG_OK) {
             ESP_LOGE(TAG, "upstream not started");
+            ESP_LOGE(TAG, "AP not started");
         }
         vTaskDelay(pdMS_TO_TICKS(STATUS_INTERVAL_MS));
     }
