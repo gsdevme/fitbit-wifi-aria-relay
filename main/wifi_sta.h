@@ -28,12 +28,17 @@ typedef enum {
 /**
  * @brief Bring up the Wi-Fi station and start joining the upstream network.
  *
- * Initialises esp_netif, the default event loop and the Wi-Fi driver, then
- * starts the station; joining and reconnecting carry on from event handlers.
+ * Initialises esp_netif, the default event loop and the Wi-Fi driver in
+ * APSTA mode, configures the scale access point (wifi_ap_configure()), then
+ * starts Wi-Fi and applies the TX power cap; joining and reconnecting carry
+ * on from event handlers. If the access point cannot be configured, the
+ * error is logged, the mode goes back to STA and the station still starts
+ * (wifi_ap_started() stays false).
  * Driver config storage is set to RAM, so the passphrase is never written to
  * the default `nvs` partition.
  * Call once, with a config that passed validation. On failure the error is
- * logged, the LED is turned off and the state stays WIFI_STA_STOPPED.
+ * logged, the LED is turned off, the state stays WIFI_STA_STOPPED and the
+ * access point is not started.
  *
  * @param cfg Validated site config; only read during the call.
  * @return ESP_OK, or the error of the first ESP-IDF call that failed.
