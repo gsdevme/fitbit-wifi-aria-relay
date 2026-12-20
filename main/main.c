@@ -2,15 +2,18 @@
  * @file main.c
  * @brief aria-relay firmware entry point.
  *
- * Phase 1 boots, reports the firmware version and validates the site config
- * flashed to the `site` partition. The one-line outcome is logged at boot
- * and again every 10 seconds while idle, so a serial monitor opened late
- * still sees it. A missing or invalid config, or a failure to initialise the
- * default `nvs` partition, is logged and never aborts: no crash and no
- * reboot loop. The status LED is initialised first and left off. The relay
- * AP and upstream Wi-Fi arrive in later phases.
+ * Phase 2 boots, reports the firmware version, validates the site config
+ * flashed to the `site` partition and, when it is valid, joins the upstream
+ * Wi-Fi network (see wifi_sta.h). The one-line config outcome, followed by
+ * the upstream link state once Wi-Fi has started, is logged at boot and
+ * again every 10 seconds, so a serial monitor opened late still sees it. A
+ * missing or invalid config, a Wi-Fi start failure, or a failure to
+ * initialise the default `nvs` partition, is logged and never aborts: no
+ * crash and no reboot loop. The status LED is initialised first and stays
+ * off unless Wi-Fi starts. The relay AP arrives in a later phase.
  */
 
+#include <stdbool.h>
 #include <string.h>
 
 #include "esp_app_desc.h"
@@ -24,6 +27,7 @@
 #include "site_config.h"
 #include "site_config_nvs.h"
 #include "status_led.h"
+#include "wifi_sta.h"
 
 static const char *TAG = "aria-relay";
 
@@ -93,6 +97,25 @@ static void log_status(esp_err_t e, site_config_err_t parse_err)
     ESP_LOGE(TAG, "AP not started");
 }
 
+/**
+ * @brief Log the upstream link state: connecting, or up with IP and DNS (`none` when
+ * the DHCP lease carried no DNS server).
+ */
+static void log_upstream(void)
+{
+    esp_ip4_addr_t ip;
+    if (!wifi_sta_ip(&ip)) {
+        ESP_LOGI(TAG, "upstream connecting");
+        return;
+    }
+    esp_ip4_addr_t dns = {0};
+    if (wifi_sta_upstream_dns(&dns)) {
+        ESP_LOGI(TAG, "upstream up: ip " IPSTR " dns " IPSTR, IP2STR(&ip), IP2STR(&dns));
+    } else {
+        ESP_LOGI(TAG, "upstream up: ip " IPSTR " dns none", IP2STR(&ip));
+    }
+}
+
 void app_main(void)
 {
     status_led_init();
@@ -102,13 +125,20 @@ void app_main(void)
 
     site_config_t cfg;
     site_config_err_t parse_err = SITE_CONFIG_OK;
+    bool wifi_started = false;
     esp_err_t e = site_config_load(&cfg, &parse_err);
     if (e == ESP_OK && parse_err == SITE_CONFIG_OK) {
         log_site_config(&cfg);
+        wifi_started = wifi_sta_start(&cfg) == ESP_OK;
     }
 
     for (;;) {
         log_status(e, parse_err);
+        if (wifi_started) {
+            log_upstream();
+        } else if (e == ESP_OK && parse_err == SITE_CONFIG_OK) {
+            ESP_LOGE(TAG, "upstream not started");
+        }
         vTaskDelay(pdMS_TO_TICKS(STATUS_INTERVAL_MS));
     }
 }
