@@ -5,11 +5,14 @@
  * The soft-AP runs alongside the upstream station (APSTA) with the home SSID
  * and passphrase, so the Fitbit Aria scale joins it without being set up
  * again. Only stations on the site config's MAC allowlist may stay: any other
- * station is deauthenticated each time it associates. The AP serves DHCP on
- * the fixed subnet 10.73.0.0/24 (gateway 10.73.0.1). wifi_sta_start() drives
- * the setup calls; the accessors are safe to call from any task. If
- * wifi_ap_configure() fails, the AP never counts as started and every other
- * function here is a no-op (or reports no scale), so upstream runs alone.
+ * station is deauthenticated each time it associates. The AP uses the fixed
+ * subnet 10.73.0.0/24 (gateway 10.73.0.1); its DHCP server stays stopped
+ * until the first upstream lease that carries a DNS server, and then offers
+ * that DNS server while NAPT forwards the scale's traffic upstream (see
+ * wifi_ap_on_upstream_up()). wifi_sta_start() drives the setup calls; the
+ * accessors are safe to call from any task. If wifi_ap_configure() fails, the
+ * AP never counts as started and every other function here is a no-op (or
+ * reports no scale), so upstream runs alone.
  */
 
 #ifndef WIFI_AP_H
@@ -33,7 +36,8 @@
  * SSID and passphrase, WPA2-PSK with CCMP, PMF capable but not required, at
  * most 2 stations, 802.11b only, starting on channel 1 (in APSTA the AP moves
  * to the upstream link's channel once the station associates). Then gives
- * the AP netif 10.73.0.1/24 with its DHCP server and registers the AP event
+ * the AP netif 10.73.0.1/24 with its DHCP server held stopped (esp_netif
+ * does not start it when the AP comes up) and registers the AP event
  * handlers, and finally copies the allowlist, hidden flag and TX power from
  * @p cfg. The passphrase is wiped from the local config copy once the driver
  * has it and is never logged. A 64-character value (a 64-hex PSK) is passed
@@ -116,17 +120,59 @@ bool wifi_ap_hidden(void);
  */
 bool wifi_ap_scale_connected(void);
 
+/** Forwarding state of the access point, from wifi_ap_forwarding(). */
+typedef enum {
+    WIFI_AP_FWD_WAITING, /**< DHCP held stopped: no upstream lease with a DNS server yet. */
+    WIFI_AP_FWD_ON,      /**< DHCP offers the upstream DNS server and NAPT forwards. */
+    WIFI_AP_FWD_OVERLAP, /**< The upstream network overlaps 10.73.0.0/24: DHCP stopped. */
+    WIFI_AP_FWD_NO_NAPT, /**< DHCP offers the upstream DNS server but NAPT failed to enable: nothing is forwarded. */
+} wifi_ap_fwd_t;
+
 /**
- * @brief Warn if the upstream lease's network overlaps the AP subnet.
+ * @brief Start or refresh forwarding for a new upstream lease.
  *
- * Called by wifi_sta.c on every got-IP. When the two networks overlap under
- * the wider of their netmasks, logs an error naming the upstream network
- * (address and netmask) and 10.73.0.0/24. A 0 upstream netmask skips the
- * check. Does nothing unless the AP started.
+ * Called by wifi_sta.c on every got-IP, on the default event loop task. Does
+ * nothing unless the AP started. In order:
+ * 1. If the upstream network overlaps 10.73.0.0/24 under the wider of their
+ *    netmasks, logs an error naming the upstream network (address and
+ *    netmask) and 10.73.0.0/24, stops DHCP (already stopped is fine), sets
+ *    the state to WIFI_AP_FWD_OVERLAP and returns. NAPT, if on, stays on. A 0
+ *    upstream netmask skips the check.
+ * 2. If @p dns is NULL, logs `dhcp waiting: upstream gave no dns` and returns,
+ *    leaving DHCP, NAPT and the state as they are, except that
+ *    WIFI_AP_FWD_OVERLAP becomes WIFI_AP_FWD_WAITING.
+ * 3. If the state is WIFI_AP_FWD_ON or WIFI_AP_FWD_NO_NAPT and @p dns is the
+ *    DNS server already offered, leaves DHCP running, so a lease renewal does
+ *    not drop its lease table: it only retries the NAPT enable if an earlier
+ *    one failed (as in step 5), moves WIFI_AP_FWD_NO_NAPT to WIFI_AP_FWD_ON
+ *    when the retry succeeds, and returns.
+ * 4. Stops DHCP, sets @p dns as the AP netif's main DNS server, turns on the
+ *    DNS option in offers, sets the lease time to 10 minutes and starts DHCP.
+ *    A failure is logged and returns: if DHCP had already been stopped the
+ *    state becomes WIFI_AP_FWD_WAITING, so the next lease restarts DHCP
+ *    even with the same DNS server; otherwise it is unchanged.
+ * 5. Enables NAPT on the AP netif unless an earlier call did, logging
+ *    `napt on` when it succeeds; a failure is logged and retried on the next
+ *    got-IP, even one with an unchanged DNS server (step 3).
+ * 6. Sets the state to WIFI_AP_FWD_ON, or WIFI_AP_FWD_NO_NAPT if step 5
+ *    failed, with @p dns recorded, and logs `dhcp offering dns <ip>`.
  *
  * @param upstream The upstream lease's address and netmask; must be non-NULL.
+ * @param dns      The lease's DNS server, or NULL when it had none.
  */
-void wifi_ap_check_upstream_subnet(const esp_netif_ip_info_t *upstream);
+void wifi_ap_on_upstream_up(const esp_netif_ip_info_t *upstream, const esp_ip4_addr_t *dns);
+
+/**
+ * @brief Read the forwarding state, and the DNS server being offered.
+ *
+ * Safe to call from any task.
+ *
+ * @param[out] dns_out Receives the DNS server offered when the state is
+ *                     WIFI_AP_FWD_ON or WIFI_AP_FWD_NO_NAPT, otherwise left
+ *                     untouched; must be non-NULL.
+ * @return The forwarding state; WIFI_AP_FWD_WAITING before the AP started.
+ */
+wifi_ap_fwd_t wifi_ap_forwarding(esp_ip4_addr_t *dns_out);
 
 /**
  * @brief LED state to show while the upstream link is up.

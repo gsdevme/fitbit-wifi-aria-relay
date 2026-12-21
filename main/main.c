@@ -16,6 +16,7 @@
  */
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "esp_app_desc.h"
@@ -123,9 +124,14 @@ static void log_upstream(void)
  * @brief Log the access point state, or an error when Wi-Fi started but the
  * access point did not.
  *
- * The line is `ap up: hidden <0|1>, tx_power <N>, scale connected|absent`,
- * where N is the driver's current TX power cap in 0.25 dBm units, or `?` if
- * it cannot be read.
+ * The line is `ap up: hidden <0|1>, tx_power <N>, <forwarding>, scale
+ * connected|absent`, where N is the driver's current TX power cap in
+ * 0.25 dBm units, or `?` if it cannot be read, and <forwarding> is
+ * `dns <ip>` (the DNS server the AP's DHCP offers), `dns <ip>, napt off`
+ * (DHCP offers that DNS server but NAPT failed to enable, so nothing is
+ * forwarded until a later lease retries it), `dns waiting` (DHCP held until
+ * an upstream lease with a DNS server) or `forwarding off (overlap)` (the
+ * upstream network overlaps the AP subnet).
  */
 static void log_ap(void)
 {
@@ -135,12 +141,31 @@ static void log_ap(void)
     }
     int hidden = wifi_ap_hidden() ? 1 : 0;
     const char *scale = wifi_ap_scale_connected() ? "connected" : "absent";
+
+    char power_str[8] = "?";
     int8_t power;
     if (wifi_ap_tx_power(&power)) {
-        ESP_LOGI(TAG, "ap up: hidden %d, tx_power %d, scale %s", hidden, (int)power, scale);
-    } else {
-        ESP_LOGI(TAG, "ap up: hidden %d, tx_power ?, scale %s", hidden, scale);
+        snprintf(power_str, sizeof power_str, "%d", (int)power);
     }
+
+    char fwd_str[48];
+    esp_ip4_addr_t dns;
+    switch (wifi_ap_forwarding(&dns)) {
+    case WIFI_AP_FWD_ON:
+        snprintf(fwd_str, sizeof fwd_str, "dns " IPSTR, IP2STR(&dns));
+        break;
+    case WIFI_AP_FWD_NO_NAPT:
+        snprintf(fwd_str, sizeof fwd_str, "dns " IPSTR ", napt off", IP2STR(&dns));
+        break;
+    case WIFI_AP_FWD_OVERLAP:
+        snprintf(fwd_str, sizeof fwd_str, "forwarding off (overlap)");
+        break;
+    default:
+        snprintf(fwd_str, sizeof fwd_str, "dns waiting");
+        break;
+    }
+
+    ESP_LOGI(TAG, "ap up: hidden %d, tx_power %s, %s, scale %s", hidden, power_str, fwd_str, scale);
 }
 
 void app_main(void)

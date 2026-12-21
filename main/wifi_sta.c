@@ -28,9 +28,10 @@
  *   DHCP, and re-check the TX power cap. RETRY events are dropped while
  *   associated.
  * - IP_EVENT_STA_GOT_IP: cancel any pending retry, reset the backoff,
- *   re-check the TX power cap, warn if the lease's network overlaps the AP
- *   subnet, record the IP and the lease's main DNS server (the previous
- *   lease's DNS is cleared first), mark the link up. The LED shows the scale
+ *   re-check the TX power cap, record the IP and the lease's main DNS server
+ *   (the previous lease's DNS is cleared first), mark the link up, then hand
+ *   the lease and DNS server to wifi_ap_on_upstream_up() to start or refresh
+ *   forwarding (DHCP DNS offer, NAPT, overlap check). The LED shows the scale
  *   pattern if the scale is associated with the access point, solid
  *   otherwise.
  * - IP_EVENT_STA_LOST_IP: an IP lease expired, or the station stayed
@@ -239,8 +240,8 @@ static void on_disconnected(const wifi_event_sta_disconnected_t *ev)
  *
  * Cancels any pending retry, which a failed connect call or a late duplicate
  * disconnect may have armed while the join was in flight, re-applies the TX
- * power cap if joining replaced it, and warns if the lease's network
- * overlaps the AP subnet.
+ * power cap if joining replaced it, and hands the lease's network and DNS
+ * server to wifi_ap_on_upstream_up() to start or refresh forwarding.
  *
  * @param ev The got-IP event data.
  */
@@ -250,7 +251,6 @@ static void on_got_ip(const ip_event_got_ip_t *ev)
     cancel_retry();
     backoff_reset(&s_backoff);
     wifi_ap_enforce_tx_power();
-    wifi_ap_check_upstream_subnet(&ev->ip_info);
 
     esp_netif_dns_info_t dns = {0};
     esp_err_t e = esp_netif_get_dns_info(s_netif, ESP_NETIF_DNS_MAIN, &dns);
@@ -279,6 +279,7 @@ static void on_got_ip(const ip_event_got_ip_t *ev)
     } else {
         ESP_LOGI(TAG, "upstream up: ip " IPSTR " dns none", IP2STR(&ip));
     }
+    wifi_ap_on_upstream_up(&ev->ip_info, dns_set ? &dns_ip : NULL);
 }
 
 /**

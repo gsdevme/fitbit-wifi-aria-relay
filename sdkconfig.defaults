@@ -7,3 +7,10 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # DHCP/router-visible name of the upstream station (lwIP default is "espressif").
 CONFIG_LWIP_LOCAL_HOSTNAME="aria-relay"
+# Route the scale's traffic between the AP and upstream interfaces.
+CONFIG_LWIP_IP_FORWARD=y
+# Translate the AP subnet (10.73.0.0/24) to the station's upstream address.
+CONFIG_LWIP_IPV4_NAPT=y
+# AP_LEASE_MINUTES (main/wifi_ap.c) assumes the DHCP server counts leases in
+# 60-second units, so pin the unit rather than rely on the lwIP default.
+CONFIG_LWIP_DHCPS_LEASE_UNIT=60
