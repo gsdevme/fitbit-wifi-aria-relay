@@ -51,7 +51,16 @@ target_include_directories(test_allowlist PRIVATE
 target_compile_options(test_allowlist PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(test_allowlist PRIVATE unity)
 
+add_executable(test_subnet
+    test_subnet.c
+    ${COMPONENTS_DIR}/subnet/subnet.c
+)
+target_include_directories(test_subnet PRIVATE ${COMPONENTS_DIR}/subnet/include)
+target_compile_options(test_subnet PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_subnet PRIVATE unity)
+
 enable_testing()
 add_test(NAME test_site_config COMMAND test_site_config)
 add_test(NAME test_backoff COMMAND test_backoff)
 add_test(NAME test_allowlist COMMAND test_allowlist)
+add_test(NAME test_subnet COMMAND test_subnet)

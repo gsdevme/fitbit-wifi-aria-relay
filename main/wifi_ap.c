@@ -32,6 +32,13 @@
  * is logged with the fix (use the passphrase form), and the station carries
  * on upstream-only.
  *
+ * The AP netif's DHCP server is held stopped from boot until the first
+ * upstream lease that carries a DNS server: wifi_ap_on_upstream_up() then
+ * sets that server as the DHCP DNS offer, starts DHCP and enables NAPT from
+ * the AP subnet out through the upstream link, so the scale never gets a
+ * lease it cannot resolve names with. Explicitly stopping DHCP at boot also
+ * stops esp_netif from starting it by itself when the AP interface comes up.
+ *
  * The country policy is left at its AUTO default, so the driver may replace
  * the TX power cap when the station joins upstream; wifi_sta.c calls
  * wifi_ap_enforce_tx_power() on every association and got-IP to put it back.
@@ -48,15 +55,18 @@
  * task) does nothing until then, so the two never apply the cap concurrently
  * and the boot apply is logged once.
  *
- * The allowlist, hidden flag, TX power state and configured/started flags are
- * read from other tasks, so every access goes through a portMUX critical
- * section. Failures are logged and never abort.
+ * The allowlist, hidden flag, TX power state, forwarding state and
+ * configured/started flags are read from other tasks, so every access goes
+ * through a portMUX critical section. The AP netif handle and the NAPT flag
+ * are written before the AP starts or only on the event loop task, so they
+ * need no lock. Failures are logged and never abort.
  */
 
 #include "wifi_ap.h"
 
 #include <string.h>
 
+#include "dhcpserver/dhcpserver.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -65,6 +75,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include "allowlist.h"
+#include "subnet.h"
 #include "wifi_sta.h"
 
 static const char *TAG = "wifi_ap";
@@ -75,6 +86,7 @@ static const char *TAG = "wifi_ap";
 #define AP_IP_OCTETS 10, 73, 0, 1
 #define AP_NETMASK_OCTETS 255, 255, 255, 0
 #define AP_SUBNET_STR "10.73.0.0/24"
+#define AP_LEASE_MINUTES 10
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static mac_addr_t s_allow[SITE_CONFIG_MAX_ALLOW];
@@ -86,6 +98,10 @@ static bool s_tx_power_known;
 static bool s_tx_power_applied;
 static bool s_configured;
 static bool s_started;
+static esp_netif_t *s_ap_netif;
+static wifi_ap_fwd_t s_fwd = WIFI_AP_FWD_WAITING;
+static esp_ip4_addr_t s_fwd_dns;
+static bool s_napt_on;
 
 /**
  * @brief Test a station MAC against the copied allowlist.
@@ -219,11 +235,31 @@ static esp_err_t fail(const char *what, esp_err_t e)
 }
 
 /**
- * @brief Give the AP netif its fixed subnet.
+ * @brief Stop the AP netif's DHCP server, tolerating one already stopped.
  *
- * Stops the DHCP server (already stopped is fine), sets the address,
- * gateway and netmask, and starts the server again; before Wi-Fi starts the
- * server only records that it should run once the interface comes up.
+ * Leaves the server in esp_netif's explicitly-stopped state, in which it is
+ * not started by itself when the AP interface comes up.
+ *
+ * @param netif The AP netif.
+ * @return ESP_OK, or the error of the stop call (already logged).
+ */
+static esp_err_t stop_dhcps(esp_netif_t *netif)
+{
+    esp_err_t e = esp_netif_dhcps_stop(netif);
+    if (e != ESP_OK && e != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        return fail("esp_netif_dhcps_stop(AP)", e);
+    }
+    return ESP_OK;
+}
+
+/**
+ * @brief Give the AP netif its fixed subnet, with its DHCP server held
+ * stopped.
+ *
+ * Stops the DHCP server (already stopped is fine) and sets the address,
+ * gateway and netmask. The server stays stopped, and esp_netif does not start
+ * it when the AP interface comes up, until wifi_ap_on_upstream_up() starts it
+ * with a DNS offer.
  *
  * @param netif The AP netif.
  * @return ESP_OK, or the error of the first call that failed (already
@@ -231,9 +267,9 @@ static esp_err_t fail(const char *what, esp_err_t e)
  */
 static esp_err_t set_ap_subnet(esp_netif_t *netif)
 {
-    esp_err_t e = esp_netif_dhcps_stop(netif);
-    if (e != ESP_OK && e != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
-        return fail("esp_netif_dhcps_stop(AP)", e);
+    esp_err_t e = stop_dhcps(netif);
+    if (e != ESP_OK) {
+        return e;
     }
     esp_netif_ip_info_t ip_info = {0};
     esp_netif_set_ip4_addr(&ip_info.ip, AP_IP_OCTETS);
@@ -242,29 +278,7 @@ static esp_err_t set_ap_subnet(esp_netif_t *netif)
     if ((e = esp_netif_set_ip_info(netif, &ip_info)) != ESP_OK) {
         return fail("esp_netif_set_ip_info(AP)", e);
     }
-    if ((e = esp_netif_dhcps_start(netif)) != ESP_OK) {
-        return fail("esp_netif_dhcps_start(AP)", e);
-    }
     return ESP_OK;
-}
-
-/**
- * @brief Whether two IPv4 networks overlap.
- *
- * Compares both addresses under the wider of the two (contiguous) netmasks,
- * which is their bitwise AND. Byte order does not matter as long as all four
- * values share it.
- *
- * @param a     Address in the first network.
- * @param amask Netmask of the first network.
- * @param b     Address in the second network.
- * @param bmask Netmask of the second network.
- * @return true if the networks share any address.
- */
-static bool subnets_overlap(uint32_t a, uint32_t amask, uint32_t b, uint32_t bmask)
-{
-    uint32_t mask = amask & bmask;
-    return (a & mask) == (b & mask);
 }
 
 /**
@@ -372,8 +386,10 @@ static esp_err_t set_ap_driver_config(const site_config_t *cfg)
 /**
  * @brief Create the AP netif on its fixed subnet and register the AP events.
  *
- * Undoes its own work on failure: unregisters any handler it registered and
- * destroys the netif, so a failed setup leaves no AP netif or handler behind.
+ * Keeps the netif handle for wifi_ap_on_upstream_up() once all of it has
+ * succeeded. Undoes its own work on failure: unregisters any handler it
+ * registered and destroys the netif, so a failed setup leaves no AP netif or
+ * handler behind.
  *
  * @return ESP_OK, or the error of the call that failed (already logged).
  */
@@ -397,6 +413,7 @@ static esp_err_t attach_ap_netif(void)
         esp_netif_destroy_default_wifi(netif);
         return fail("register WIFI_EVENT_AP_STADISCONNECTED", e);
     }
+    s_ap_netif = netif;
     return ESP_OK;
 }
 
@@ -487,18 +504,165 @@ bool wifi_ap_tx_power(int8_t *out)
     return true;
 }
 
-void wifi_ap_check_upstream_subnet(const esp_netif_ip_info_t *upstream)
+/**
+ * @brief Set the forwarding state, and the DNS offered when DHCP offers one.
+ *
+ * @param fwd The new state.
+ * @param dns The DNS server being offered; read only when @p fwd is
+ *            WIFI_AP_FWD_ON or WIFI_AP_FWD_NO_NAPT.
+ */
+static void set_fwd(wifi_ap_fwd_t fwd, const esp_ip4_addr_t *dns)
 {
-    if (!wifi_ap_started()) {
-        return;
+    taskENTER_CRITICAL(&s_lock);
+    s_fwd = fwd;
+    if (fwd == WIFI_AP_FWD_ON || fwd == WIFI_AP_FWD_NO_NAPT) {
+        s_fwd_dns = *dns;
     }
+    taskEXIT_CRITICAL(&s_lock);
+}
+
+/**
+ * @brief Whether the upstream lease's network overlaps the AP subnet.
+ *
+ * Compares under the wider of the two netmasks, and logs an error naming the
+ * upstream network (address and netmask) and 10.73.0.0/24 when they overlap.
+ * A 0 upstream netmask counts as no overlap.
+ *
+ * @param upstream The upstream lease's address and netmask.
+ * @return true if the networks overlap.
+ */
+static bool upstream_overlaps(const esp_netif_ip_info_t *upstream)
+{
     esp_ip4_addr_t ap_ip;
     esp_ip4_addr_t ap_mask;
     esp_netif_set_ip4_addr(&ap_ip, AP_IP_OCTETS);
     esp_netif_set_ip4_addr(&ap_mask, AP_NETMASK_OCTETS);
-    if (subnets_overlap(ap_ip.addr, ap_mask.addr, upstream->ip.addr, upstream->netmask.addr)) {
-        ESP_LOGE(TAG, "upstream subnet overlaps AP subnet " AP_SUBNET_STR);
+    if (!subnet_overlaps(ap_ip.addr, ap_mask.addr, upstream->ip.addr, upstream->netmask.addr)) {
+        return false;
     }
+    esp_ip4_addr_t net = {.addr = upstream->ip.addr & upstream->netmask.addr};
+    ESP_LOGE(TAG, "upstream network " IPSTR "/" IPSTR " overlaps AP subnet " AP_SUBNET_STR,
+             IP2STR(&net), IP2STR(&upstream->netmask));
+    return true;
+}
+
+/**
+ * @brief Restart the AP's DHCP server offering @p dns as its DNS server.
+ *
+ * Stops the server (already stopped is fine), sets @p dns as the AP netif's
+ * main DNS server, turns on the DNS option in offers, sets the lease time to
+ * AP_LEASE_MINUTES and starts the server. esp_netif accepts the option calls
+ * only while the server is stopped.
+ *
+ * @param dns The DNS server to offer.
+ * @param[out] stopped Set to true once the server has been stopped, so the
+ *                     caller knows whether a failure left it stopped; must
+ *                     be non-NULL.
+ * @return ESP_OK, or the error of the first call that failed (already
+ *         logged).
+ */
+static esp_err_t offer_dns(const esp_ip4_addr_t *dns, bool *stopped)
+{
+    *stopped = false;
+    esp_err_t e = stop_dhcps(s_ap_netif);
+    if (e != ESP_OK) {
+        return e;
+    }
+    *stopped = true;
+    esp_netif_dns_info_t dns_info = {.ip = {.type = ESP_IPADDR_TYPE_V4, .u_addr.ip4 = *dns}};
+    if ((e = esp_netif_set_dns_info(s_ap_netif, ESP_NETIF_DNS_MAIN, &dns_info)) != ESP_OK) {
+        return fail("esp_netif_set_dns_info(AP)", e);
+    }
+    dhcps_offer_t offer = OFFER_DNS;
+    e = esp_netif_dhcps_option(s_ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer, sizeof offer);
+    if (e != ESP_OK) {
+        return fail("esp_netif_dhcps_option(DOMAIN_NAME_SERVER)", e);
+    }
+    uint32_t lease = AP_LEASE_MINUTES;
+    e = esp_netif_dhcps_option(s_ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_IP_ADDRESS_LEASE_TIME, &lease, sizeof lease);
+    if (e != ESP_OK) {
+        return fail("esp_netif_dhcps_option(IP_ADDRESS_LEASE_TIME)", e);
+    }
+    if ((e = esp_netif_dhcps_start(s_ap_netif)) != ESP_OK) {
+        return fail("esp_netif_dhcps_start(AP)", e);
+    }
+    return ESP_OK;
+}
+
+/**
+ * @brief Enable NAPT on the AP netif unless an earlier call already did.
+ *
+ * Logs `napt on` the first time it succeeds; a failure is logged and retried
+ * on the next call.
+ *
+ * @return true if NAPT is on, from this call or an earlier one.
+ */
+static bool enable_napt_once(void)
+{
+    if (s_napt_on) {
+        return true;
+    }
+    esp_err_t e = esp_netif_napt_enable(s_ap_netif);
+    if (e != ESP_OK) {
+        fail("esp_netif_napt_enable(AP)", e);
+        return false;
+    }
+    s_napt_on = true;
+    ESP_LOGI(TAG, "napt on");
+    return true;
+}
+
+void wifi_ap_on_upstream_up(const esp_netif_ip_info_t *upstream, const esp_ip4_addr_t *dns)
+{
+    if (!wifi_ap_started()) {
+        return;
+    }
+    if (upstream_overlaps(upstream)) {
+        stop_dhcps(s_ap_netif);
+        set_fwd(WIFI_AP_FWD_OVERLAP, NULL);
+        return;
+    }
+
+    taskENTER_CRITICAL(&s_lock);
+    wifi_ap_fwd_t fwd = s_fwd;
+    esp_ip4_addr_t offered = s_fwd_dns;
+    taskEXIT_CRITICAL(&s_lock);
+
+    if (dns == NULL) {
+        ESP_LOGW(TAG, "dhcp waiting: upstream gave no dns");
+        if (fwd == WIFI_AP_FWD_OVERLAP) {
+            set_fwd(WIFI_AP_FWD_WAITING, NULL);
+        }
+        return;
+    }
+    bool offering = fwd == WIFI_AP_FWD_ON || fwd == WIFI_AP_FWD_NO_NAPT;
+    if (offering && offered.addr == dns->addr) {
+        if (enable_napt_once() && fwd == WIFI_AP_FWD_NO_NAPT) {
+            set_fwd(WIFI_AP_FWD_ON, dns);
+        }
+        return;
+    }
+
+    bool stopped;
+    if (offer_dns(dns, &stopped) != ESP_OK) {
+        if (stopped) {
+            set_fwd(WIFI_AP_FWD_WAITING, NULL);
+        }
+        return;
+    }
+    set_fwd(enable_napt_once() ? WIFI_AP_FWD_ON : WIFI_AP_FWD_NO_NAPT, dns);
+    ESP_LOGI(TAG, "dhcp offering dns " IPSTR, IP2STR(dns));
+}
+
+wifi_ap_fwd_t wifi_ap_forwarding(esp_ip4_addr_t *dns_out)
+{
+    taskENTER_CRITICAL(&s_lock);
+    wifi_ap_fwd_t fwd = s_started ? s_fwd : WIFI_AP_FWD_WAITING;
+    if (fwd == WIFI_AP_FWD_ON || fwd == WIFI_AP_FWD_NO_NAPT) {
+        *dns_out = s_fwd_dns;
+    }
+    taskEXIT_CRITICAL(&s_lock);
+    return fwd;
 }
 
 bool wifi_ap_started(void)

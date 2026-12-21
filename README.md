@@ -124,19 +124,26 @@ With a good config the relay then joins the upstream Wi-Fi:
 
 The access point line follows the upstream line every 10 seconds:
 
-- `ap up: hidden <0|1>, tx_power <N>, scale connected|absent`: the access
-  point is running; `hidden 1` means it does not broadcast its SSID,
-  `tx_power` is the radio's current transmit power cap in 0.25 dBm units
-  (`tx_power ?` if the driver cannot report it), and `scale connected` means
-  an allowlisted scale is associated.
+- `ap up: hidden <0|1>, tx_power <N|?>, dns <ip>|dns <ip>, napt off|dns
+  waiting|forwarding off (overlap), scale connected|absent`: the access point
+  is running; `hidden 1` means it does not broadcast its SSID, `tx_power` is
+  the radio's current transmit power cap in 0.25 dBm units (`?` if the driver
+  cannot report it), and `scale connected` means an allowlisted scale is associated. The `dns`
+  field is the forwarding state: `dns <ip>` is the upstream DNS server handed
+  to the scale, `dns <ip>, napt off` means the scale gets an address and that
+  DNS server but NAPT failed to enable, so nothing is forwarded (it is retried
+  on the next upstream lease), `dns waiting` means no usable upstream lease
+  yet (no lease, a lease without a DNS server, or a failed DHCP restart), and
+  `forwarding off (overlap)` means the home network uses the access point's
+  subnet.
 - `AP not started` (error): Wi-Fi started but the access point did not (the
   upstream link still works; see `AP setup failed` at boot), or the config was
   unusable. It follows `upstream not started` when Wi-Fi setup failed.
 
 The access point hands the scale an address on its own subnet,
 `10.73.0.0/24` (the relay is `10.73.0.1`), chosen to stay clear of common home
-LAN ranges. It starts on channel 1 and moves to the upstream link's channel
-once the relay joins upstream.
+LAN ranges. Its DHCP leases last 10 minutes. It starts on channel 1 and moves
+to the upstream link's channel once the relay joins upstream.
 
 These access point lines are logged only when their event happens, not
 every 10 seconds:
@@ -152,11 +159,23 @@ every 10 seconds:
   value if it cannot report it). If that first attempt failed, or the driver
   could not report the value, it is retried when the relay joins upstream
   and logged then.
-- `upstream subnet overlaps AP subnet 10.73.0.0/24` (error): the home network
-  uses addresses in the access point's subnet, so the scale's traffic cannot
-  be routed upstream reliably.
+- `upstream network <a.b.c.d>/<mask> overlaps AP subnet 10.73.0.0/24`
+  (error): the home network uses addresses in the access point's subnet, so
+  the scale's traffic cannot be routed upstream reliably. The relay stops
+  handing out addresses (the status shows `forwarding off (overlap)`).
+  Forwarding resumes on the next lease from a non-overlapping network that
+  also has a DNS server.
 - `tx_power drifted to <N>, re-applied <M>` (warning): joining the upstream
   network replaced the transmit power cap, so the relay set it back.
+- `napt on` then `dhcp offering dns <ip>`: `napt on` is logged once, when the
+  first upstream lease with a DNS server arrives; `dhcp offering dns` is
+  logged then and again whenever the upstream DNS server changes. The scale's
+  traffic is now forwarded. See [Install](#install) for the full sequence
+  expected when the scale joins.
+- `dhcp waiting: upstream gave no dns` (warning): the upstream lease carried
+  no DNS server. If forwarding has not started, DHCP stays stopped until a
+  lease has a DNS server; otherwise the relay keeps offering the last DNS
+  server.
 - `scale connected aa:bb:cc:dd:ee:ff`: an allowlisted scale associated.
   `scale disconnected aa:bb:cc:dd:ee:ff` follows when it leaves.
 - `kicked aa:bb:cc:dd:ee:ff (not on allowlist)` (warning): a station that is
@@ -207,6 +226,44 @@ image; the project has no managed components.
 The bins land in `build/`: `bootloader/bootloader.bin`,
 `partition_table/partition-table.bin` and `aria-relay.bin`, at the same
 offsets as above.
+
+## Install
+
+1. Flash the firmware and the site image as described in
+   [Flashing](#flashing).
+2. Power the relay close to the scale, ideally in the same room. The board's
+   antenna is weak.
+3. On UniFi, turn off 802.11b for the SSID by raising the 2.4 GHz minimum
+   data rate above 11 Mbps. The relay carries the scale's 802.11b traffic, so
+   the main Wi-Fi no longer needs it.
+4. Leave `ap_hidden=0`. The Aria does not find a hidden SSID (bench,
+   2026-12-21).
+5. Open the serial monitor (this resets the board) and wait for `napt on`
+   and `dhcp offering dns <ip>`, which are logged on the first upstream lease,
+   seconds after boot. Then step on the scale. The log should show:
+
+   ```text
+   napt on
+   dhcp offering dns <ip>
+   scale connected <MAC>
+   DHCP server assigned IP to a client, IP is: 10.73.0.x
+   ```
+
+   `napt on` appears once, when the relay first gets an upstream lease with a
+   DNS server; `dhcp offering dns` appears then and again if the upstream DNS
+   server changes. The 10 second status line should read
+   `ap up: hidden 0, tx_power <N|?>, dns <ip>, scale connected`. `dns waiting`
+   means no usable upstream lease yet; `forwarding off (overlap)` means the
+   home network uses `10.73.0.0/24`.
+6. Check that the weigh-in shows up in the Home Assistant add-on.
+
+### Transmit power
+
+`tx_power` is in 0.25 dBm units and is set in the site config. On the bench
+(2026-12-21), the cautious `tx_power=34` (8.5 dBm) was too weak: the scale did
+not find the relay. At `84` the scale joined; the driver caps it at 80
+(20 dBm). Settle the final value at the install, starting low and raising it
+only until the scale joins reliably.
 
 ## Development
 
