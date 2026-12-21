@@ -21,10 +21,11 @@
  * only touch it while the station is up, and wifi_sta.c asks
  * wifi_ap_led_when_up() when the link comes back.
  *
- * The AP netif uses the fixed subnet AP_SUBNET_STR (gateway AP_IP_OCTETS)
- * rather than the default 192.168.4.0/24, which many home LANs use. The AP
- * starts on channel AP_START_CHANNEL; in APSTA it moves to the upstream
- * link's channel once the station associates.
+ * The AP netif uses the fixed subnet WIFI_AP_SUBNET_STR (gateway
+ * WIFI_AP_IP_OCTETS, both in wifi_ap.h) rather than the default
+ * 192.168.4.0/24, which many home LANs use. The AP starts on channel
+ * AP_START_CHANNEL; in APSTA it moves to the upstream link's channel once the
+ * station associates.
  *
  * The AP reuses the site config's wifi_pass, which may be an 8-63 character
  * passphrase or a 64-hex PSK. ESP-IDF v5.5.7 does not document whether the
@@ -83,9 +84,6 @@ static const char *TAG = "wifi_ap";
 #define AP_MAX_CONNECTION 2
 #define AP_START_CHANNEL 1
 #define PSK_HEX_LEN 64
-#define AP_IP_OCTETS 10, 73, 0, 1
-#define AP_NETMASK_OCTETS 255, 255, 255, 0
-#define AP_SUBNET_STR "10.73.0.0/24"
 #define AP_LEASE_MINUTES 10
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -272,9 +270,9 @@ static esp_err_t set_ap_subnet(esp_netif_t *netif)
         return e;
     }
     esp_netif_ip_info_t ip_info = {0};
-    esp_netif_set_ip4_addr(&ip_info.ip, AP_IP_OCTETS);
-    esp_netif_set_ip4_addr(&ip_info.gw, AP_IP_OCTETS);
-    esp_netif_set_ip4_addr(&ip_info.netmask, AP_NETMASK_OCTETS);
+    esp_netif_set_ip4_addr(&ip_info.ip, WIFI_AP_IP_OCTETS);
+    esp_netif_set_ip4_addr(&ip_info.gw, WIFI_AP_IP_OCTETS);
+    esp_netif_set_ip4_addr(&ip_info.netmask, WIFI_AP_NETMASK_OCTETS);
     if ((e = esp_netif_set_ip_info(netif, &ip_info)) != ESP_OK) {
         return fail("esp_netif_set_ip_info(AP)", e);
     }
@@ -535,13 +533,13 @@ static bool upstream_overlaps(const esp_netif_ip_info_t *upstream)
 {
     esp_ip4_addr_t ap_ip;
     esp_ip4_addr_t ap_mask;
-    esp_netif_set_ip4_addr(&ap_ip, AP_IP_OCTETS);
-    esp_netif_set_ip4_addr(&ap_mask, AP_NETMASK_OCTETS);
+    esp_netif_set_ip4_addr(&ap_ip, WIFI_AP_IP_OCTETS);
+    esp_netif_set_ip4_addr(&ap_mask, WIFI_AP_NETMASK_OCTETS);
     if (!subnet_overlaps(ap_ip.addr, ap_mask.addr, upstream->ip.addr, upstream->netmask.addr)) {
         return false;
     }
     esp_ip4_addr_t net = {.addr = upstream->ip.addr & upstream->netmask.addr};
-    ESP_LOGE(TAG, "upstream network " IPSTR "/" IPSTR " overlaps AP subnet " AP_SUBNET_STR,
+    ESP_LOGE(TAG, "upstream network " IPSTR "/" IPSTR " overlaps AP subnet " WIFI_AP_SUBNET_STR,
              IP2STR(&net), IP2STR(&upstream->netmask));
     return true;
 }
