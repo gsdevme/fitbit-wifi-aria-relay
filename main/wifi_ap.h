@@ -27,6 +27,13 @@
 #include "site_config.h"
 #include "status_led.h"
 
+/** The AP netif's own address and gateway, as four octets. */
+#define WIFI_AP_IP_OCTETS 10, 73, 0, 1
+/** The AP subnet's netmask, as four octets. */
+#define WIFI_AP_NETMASK_OCTETS 255, 255, 255, 0
+/** The AP subnet in CIDR notation, for log messages. */
+#define WIFI_AP_SUBNET_STR "10.73.0.0/24"
+
 /**
  * @brief Set the AP config, create the AP netif on its fixed subnet and
  * register the AP events.

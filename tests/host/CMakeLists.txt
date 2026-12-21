@@ -59,8 +59,21 @@ target_include_directories(test_subnet PRIVATE ${COMPONENTS_DIR}/subnet/include)
 target_compile_options(test_subnet PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(test_subnet PRIVATE unity)
 
+add_executable(test_fwd_filter
+    test_fwd_filter.c
+    ${COMPONENTS_DIR}/fwd_filter/fwd_filter.c
+    ${COMPONENTS_DIR}/subnet/subnet.c
+)
+target_include_directories(test_fwd_filter PRIVATE
+    ${COMPONENTS_DIR}/fwd_filter/include
+    ${COMPONENTS_DIR}/subnet/include
+)
+target_compile_options(test_fwd_filter PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_fwd_filter PRIVATE unity)
+
 enable_testing()
 add_test(NAME test_site_config COMMAND test_site_config)
 add_test(NAME test_backoff COMMAND test_backoff)
 add_test(NAME test_allowlist COMMAND test_allowlist)
 add_test(NAME test_subnet COMMAND test_subnet)
+add_test(NAME test_fwd_filter COMMAND test_fwd_filter)

@@ -129,7 +129,12 @@ Within approach 1:
 - The AP runs a DHCP server for its own private subnet and hands out the DNS
   server learned from upstream DHCP, so the scale resolves through the home
   network's local DNS and its Fitbit-to-add-on redirect.
-- No port forwarding or inbound access.
+- No port forwarding or inbound access. An lwIP IPv4 input hook
+  (`main/relay_lwip_hooks.c`, decision in `components/fwd_filter/`) drops
+  packets that arrive on the STA side addressed to the AP subnet, so a LAN
+  host with a static route via the relay cannot reach the scale. It runs
+  before NAPT translation, so return traffic for the scale's own connections
+  (still addressed to the STA's own IP) is unaffected.
 
 ### Status LED
 
