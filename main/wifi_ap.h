@@ -119,9 +119,10 @@ bool wifi_ap_scale_connected(void);
 /**
  * @brief Warn if the upstream lease's network overlaps the AP subnet.
  *
- * Called by wifi_sta.c on every got-IP. Logs an error naming 10.73.0.0/24
- * when the two networks overlap under the wider of their netmasks. Does
- * nothing unless the AP started.
+ * Called by wifi_sta.c on every got-IP. When the two networks overlap under
+ * the wider of their netmasks, logs an error naming the upstream network
+ * (address and netmask) and 10.73.0.0/24. A 0 upstream netmask skips the
+ * check. Does nothing unless the AP started.
  *
  * @param upstream The upstream lease's address and netmask; must be non-NULL.
  */

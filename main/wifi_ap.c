@@ -65,6 +65,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include "allowlist.h"
+#include "subnet.h"
 #include "wifi_sta.h"
 
 static const char *TAG = "wifi_ap";
@@ -246,25 +247,6 @@ static esp_err_t set_ap_subnet(esp_netif_t *netif)
         return fail("esp_netif_dhcps_start(AP)", e);
     }
     return ESP_OK;
-}
-
-/**
- * @brief Whether two IPv4 networks overlap.
- *
- * Compares both addresses under the wider of the two (contiguous) netmasks,
- * which is their bitwise AND. Byte order does not matter as long as all four
- * values share it.
- *
- * @param a     Address in the first network.
- * @param amask Netmask of the first network.
- * @param b     Address in the second network.
- * @param bmask Netmask of the second network.
- * @return true if the networks share any address.
- */
-static bool subnets_overlap(uint32_t a, uint32_t amask, uint32_t b, uint32_t bmask)
-{
-    uint32_t mask = amask & bmask;
-    return (a & mask) == (b & mask);
 }
 
 /**
@@ -496,8 +478,10 @@ void wifi_ap_check_upstream_subnet(const esp_netif_ip_info_t *upstream)
     esp_ip4_addr_t ap_mask;
     esp_netif_set_ip4_addr(&ap_ip, AP_IP_OCTETS);
     esp_netif_set_ip4_addr(&ap_mask, AP_NETMASK_OCTETS);
-    if (subnets_overlap(ap_ip.addr, ap_mask.addr, upstream->ip.addr, upstream->netmask.addr)) {
-        ESP_LOGE(TAG, "upstream subnet overlaps AP subnet " AP_SUBNET_STR);
+    if (subnet_overlaps(ap_ip.addr, ap_mask.addr, upstream->ip.addr, upstream->netmask.addr)) {
+        esp_ip4_addr_t net = {.addr = upstream->ip.addr & upstream->netmask.addr};
+        ESP_LOGE(TAG, "upstream network " IPSTR "/" IPSTR " overlaps AP subnet " AP_SUBNET_STR,
+                 IP2STR(&net), IP2STR(&upstream->netmask));
     }
 }
 
